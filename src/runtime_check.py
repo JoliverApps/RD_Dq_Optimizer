@@ -555,6 +555,8 @@ def check_prescription_plot_labels(app, detail):
 
 def check_clinical_evaluation(app, folder):
     from dataclasses import replace
+    from unittest.mock import patch
+
     import numpy as np
     from matplotlib.figure import Figure
 
@@ -627,9 +629,20 @@ def check_clinical_evaluation(app, folder):
             raise AssertionError("Accepted invalid local tumor control")
     assert store.get_set(set_id) == record
     result = app.analyze_selected([record], 0.01, 50, 0.01)["sets"][0]
-    clinical = app.build_analysis(result)["clinical"]
+    detail_with_endpoints = app.build_analysis(result)
+    clinical = detail_with_endpoints["clinical"]
     np.testing.assert_array_equal(clinical["points"][:, 1], [0, 25, 75, 100])
     assert clinical["cluster"] is None and clinical["beta"]["adjusted_endpoints"]
+    with patch("scipy.optimize.minimize", side_effect=RuntimeError("Fit backend failed")):
+        fallback = app.build_analysis(result)
+    assert fallback["D_q"] == detail_with_endpoints["D_q"]
+    np.testing.assert_array_equal(fallback["clinical"]["points"], clinical["points"])
+    assert fallback["clinical"]["linear"] == clinical["linear"]
+    assert fallback["clinical"]["beta"] is None
+    assert "Fit backend failed" in app.clinical_beta_summary(fallback["clinical"])
+    fallback_plot = Figure()
+    app.draw_clinical_plot(fallback_plot, fallback["clinical"], show_interval=True)
+    assert len(fallback_plot.axes[0].collections[0].get_offsets()) == 4
     mean, low, high = app._beta_control_prediction(clinical["beta"], clinical["points"][:, 0])
     assert np.all((0 <= low) & (low <= mean) & (mean <= high) & (high <= 100))
     fig = Figure()
@@ -939,12 +952,14 @@ def check_gui(app, db_path, result):
                     for w in children(root)
                     if isinstance(w, ttk.Treeview) and "dq" in w.cget("columns")
                 )
+                settings = next(
+                    w for w in children(root) if isinstance(w, ttk.LabelFrame)
+                    and w.cget("text") == "Optimization settings"
+                )
                 step_entry = next(
                     w
-                    for w in children(root)
+                    for w in children(settings)
                     if isinstance(w, ttk.Entry)
-                    and isinstance(w.master, ttk.LabelFrame)
-                    and w.master.cget("text") == "Optimization settings"
                     and w.grid_info().get("row") == 5
                 )
                 root.setvar(step_entry.cget("textvariable"), "0.05")
@@ -980,6 +995,16 @@ def check_gui(app, db_path, result):
                 assert abs(left_panes.sashpos(0) - left_target) < 4, (
                     left_panes.sashpos(0), left_target, left_panes.winfo_height()
                 )
+                settings_canvas = next(w for w in children(settings) if isinstance(w, tk.Canvas))
+                left_panes.sashpos(0, left_panes.winfo_height() - 120)
+                root.update_idletasks()
+                assert settings_canvas.yview()[0] == 0 and settings_canvas.yview()[1] < 1
+                settings_canvas.event_generate("<MouseWheel>", delta=-120)
+                assert settings_canvas.yview()[0] > 0
+                settings_canvas.event_generate("<MouseWheel>", delta=120)
+                assert settings_canvas.yview()[0] == 0
+                left_panes.sashpos(0, left_target)
+                root.update_idletasks()
                 management = [button(text) for text in ("New set", "Edit set", "Import…", "Export…")]
                 assert len({(w.winfo_width(), w.winfo_height()) for w in management}) == 1
                 result_tabs = next(
@@ -1198,15 +1223,33 @@ def check_gui(app, db_path, result):
                     "" if p.local_control_pct is None else str(p.local_control_pct)
                     for p in app.PROSTATE_SET["prescriptions"]
                 ]
+                editor.geometry("1020x420")
+                root.update()
+                editor_canvas = next(w for w in children(editor) if isinstance(w, tk.Canvas))
+                assert editor_canvas.yview()[0] == 0 and editor_canvas.yview()[1] < 1
+                first_control = control_entries[0]
+                first_control.event_generate("<MouseWheel>", delta=-120)
+                assert editor_canvas.yview()[0] > 0
+                first_control.event_generate("<MouseWheel>", delta=120)
+                assert editor_canvas.yview()[0] == 0
+                if root.tk.call("tk", "windowingsystem") == "x11":
+                    first_control.event_generate("<Button-5>")
+                    assert editor_canvas.yview()[0] > 0
+                    first_control.event_generate("<Button-4>")
+                    assert editor_canvas.yview()[0] == 0
+                new_control = next(entry for entry in control_entries if not entry.get())
+                root.setvar(new_control.cget("textvariable"), "80.25")
                 root.setvar(control_entries[-1].cget("textvariable"), "53.25")
                 radios[-1].invoke()
                 button("Save prescriptions set", editor).invoke()
                 saved = app.PrescriptionStore(db_path).find_set(app.PROSTATE_SET_NAME)
                 assert saved["reference_prescription"].schedule_key == app.PROSTATE_SET["prescriptions"][-1].schedule_key
+                assert any(p.local_control_pct == 80.25 for p in saved["prescriptions"])
                 assert saved["prescriptions"][-1].local_control_pct == 53.25
                 _, prescriptions, _ = view(app.PROSTATE_SET_NAME)
                 assert prescriptions.set(str(original_count - 1), "reference") == "Yes"
                 optimize.invoke()
+                assert button("Analysis…").instate(["!disabled"])
                 button("Analysis…").invoke()
                 analysis = dialog("RD EQD2 — Detailed analysis")
                 analysis_tabs = next(w for w in children(analysis) if isinstance(w, ttk.Notebook))
@@ -1218,6 +1261,7 @@ def check_gui(app, db_path, result):
                 root.update()
                 clinical_widgets = list(children(root.nametowidget(clinical_tab)))
                 clinical_text = next(w for w in clinical_widgets if isinstance(w, tk.Text))
+                assert "Observed prescriptions: 6" in clinical_text.get("1.0", "end")
                 assert "Mean local control" in clinical_text.get("1.0", "end")
                 assert "Beta regression" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))

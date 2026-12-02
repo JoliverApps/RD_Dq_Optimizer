@@ -1877,13 +1877,14 @@ def _fit_control_beta(eqd2, control, varying_dose, progress=None):
 
     def objective(params):
         _report_progress(progress, 0, "Fitting beta regression")
-        mean = expit(design @ params[:-1])
+        logit_mean = design @ params[:-1]
+        mean, complement = expit(logit_mean), expit(-logit_mean)
         phi = np.exp(params[-1])
-        a, b = mean * phi, (1 - mean) * phi
+        a, b = mean * phi, complement * phi
         likelihood = (a - 1) * log_y + (b - 1) * log_one_minus_y - betaln(a, b)
         a_score = log_y - digamma(a) + digamma(phi)
         b_score = log_one_minus_y - digamma(b) + digamma(phi)
-        mean_score = phi * mean * (1 - mean) * (a_score - b_score)
+        mean_score = phi * mean * complement * (a_score - b_score)
         gradient = np.r_[design.T @ mean_score, a @ a_score + b @ b_score]
         return -likelihood.mean(), -gradient / n
 
@@ -1919,8 +1920,9 @@ def _beta_control_prediction(fit, eqd2):
     from scipy.special import betaincinv, expit
 
     eqd2 = np.asarray(eqd2)
-    mean = expit(fit["intercept"] + (fit["slope_per_Gy"] or 0) * (eqd2 - fit["center_Gy"]))
-    a, b = mean * fit["precision"], (1 - mean) * fit["precision"]
+    logit_mean = fit["intercept"] + (fit["slope_per_Gy"] or 0) * (eqd2 - fit["center_Gy"])
+    mean = expit(logit_mean)
+    a, b = mean * fit["precision"], expit(-logit_mean) * fit["precision"]
     return 100 * mean, 100 * betaincinv(a, b, 0.025), 100 * betaincinv(a, b, 0.975)
 
 
@@ -1969,8 +1971,12 @@ def clinical_evaluation(analysis, progress=None):
             "indices": selected,
             "area_percent": _clinical_area_ratio(subgroup, [observations[i] for i in selected]),
         }
-    beta, beta_status = _fit_control_beta(eqd2, control, varying_dose,
-                                         _progress_span(progress, .60, .98))
+    try:
+        beta, beta_status = _fit_control_beta(eqd2, control, varying_dose,
+                                             _progress_span(progress, .60, .98))
+    except (ArithmeticError, ImportError, RuntimeError, ValueError) as exc:
+        # The optional beta fit must not discard the calibration or observed outcomes.
+        beta, beta_status = None, f"Beta regression could not be calculated. {exc}"
     _report_progress(progress, 1, "Clinical evaluation complete")
     return {
         "name": analysis["name"],
@@ -2846,6 +2852,53 @@ def _prepare_analysis(datasets, progress=None):
     return prepared
 
 
+def _bind_vertical_scroll(widget, target):
+    """Scroll the viewport from its contents, including labels and entry fields."""
+
+    def wheel(event, units=0):
+        if event.delta:
+            steps = max(1, abs(event.delta) // 120)
+            units = -steps if event.delta > 0 else steps
+        if units:
+            target.yview_scroll(units, "units")
+            return "break"
+        return None
+
+    widget.bind("<MouseWheel>", wheel)
+    widget.bind("<Button-4>", lambda event: wheel(event, -1))
+    widget.bind("<Button-5>", lambda event: wheel(event, 1))
+    for child in widget.winfo_children():
+        _bind_vertical_scroll(child, target)
+
+
+def _vertical_scroll_panel(parent):
+    """Provide a form viewport with a scrollbar when its content needs one."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    panel = ttk.Frame(parent)
+    canvas = tk.Canvas(panel, width=1, height=1, highlightthickness=0)
+    scrollbar = ttk.Scrollbar(panel, orient="vertical", command=canvas.yview)
+
+    def update_scrollbar(first, last):
+        scrollbar.set(first, last)
+        if float(first) > 0 or float(last) < 1:
+            scrollbar.grid(row=0, column=1, sticky="ns")
+        else:
+            scrollbar.grid_remove()
+
+    canvas.configure(yscrollcommand=update_scrollbar)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    panel.rowconfigure(0, weight=1)
+    panel.columnconfigure(0, weight=1)
+    body = ttk.Frame(canvas)
+    item = canvas.create_window(0, 0, window=body, anchor="nw")
+    body.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox(item)))
+    canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
+    _bind_vertical_scroll(scrollbar, canvas)
+    return panel, body, canvas
+
+
 def configure_desktop_style(root):
     """Apply the desktop palette without changing exported plot styles."""
     from tkinter import font, ttk
@@ -3011,6 +3064,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
     clinical_text.configure(yscrollcommand=clinical_scroll.set)
     clinical_scroll.pack(side="right", fill="y")
     clinical_text.pack(fill="both", expand=True)
+    _bind_vertical_scroll(clinical_information, clinical_text)
     clinical_figure = Figure(figsize=(10, 6.4), dpi=100)
     clinical_canvas = FigureCanvasTkAgg(clinical_figure, master=clinical_plot)
     clinical_canvas.get_tk_widget().pack(fill="both", expand=True)
@@ -3064,6 +3118,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
         horizontal.grid(row=1, column=0, sticky="ew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
+        _bind_vertical_scroll(frame, tree)
         return tree
 
     def populate(tree, rows):
@@ -3507,7 +3562,9 @@ def launch_gui(db_path=None):
     workspace_tabs.pack(fill="both", expand=True)
     workspace.add(sidebar, weight=0)
     workspace.add(content, weight=1)
-    controls = ttk.LabelFrame(sidebar, text="Optimization settings", padding=12)
+    settings = ttk.LabelFrame(sidebar, text="Optimization settings", padding=12)
+    settings_panel, controls, settings_canvas = _vertical_scroll_panel(settings)
+    settings_panel.pack(fill="both", expand=True)
 
     var_start = tk.StringVar(value=f"{DEFAULT_Q_START:g}")
     var_end = tk.StringVar(value=f"{DEFAULT_Q_END:g}")
@@ -3537,10 +3594,11 @@ def launch_gui(db_path=None):
     ttk.Label(controls, text="Near-optimal bounds (%)").grid(row=8, column=0, sticky="w", pady=(0, 3))
     ttk.Entry(controls, textvariable=var_bound_pct).grid(row=9, column=0, sticky="ew")
     controls.columnconfigure(0, weight=1)
+    _bind_vertical_scroll(settings_canvas, settings_canvas)
 
     setbox = ttk.LabelFrame(sidebar, text="Prescription sets", padding=10)
     sidebar.add(setbox, weight=1)
-    sidebar.add(controls, weight=1)
+    sidebar.add(settings, weight=1)
     focused = tk.StringVar()
     management_actions = ttk.Frame(setbox)
     management_actions.pack(fill="x", pady=(0, 8))
@@ -3662,6 +3720,7 @@ def launch_gui(db_path=None):
     results_scroll.grid(row=0, column=1, sticky="ns")
     results_hscroll.grid(row=1, column=0, sticky="ew")
     results_grid.columnconfigure(0, weight=1)
+    _bind_vertical_scroll(results_grid, results_table)
     analysis_controls = ttk.Frame(results_area)
     analysis_controls.pack(fill="x")
     result_tabs = ttk.Notebook(results_area)
@@ -3746,10 +3805,12 @@ def launch_gui(db_path=None):
             ("Curves & layout", "styles"),
         ]
         tab_frames = {}
+        tab_canvases = {}
         for text_label, code in tab_labels:
             tab = ttk.Frame(notebook, padding=12)
             notebook.add(tab, text=text_label)
-            tab_frames[code] = tab
+            panel, tab_frames[code], tab_canvases[code] = _vertical_scroll_panel(tab)
+            panel.pack(fill="both", expand=True)
         vars_ = {}
 
         def reset_fields():
@@ -3866,6 +3927,8 @@ def launch_gui(db_path=None):
         checkbox_field(styles, "show_summary", "Show optimization statistics", 9, 1)
         styles.columnconfigure(1, weight=1)
         styles.columnconfigure(3, weight=1)
+        for tab_canvas in tab_canvases.values():
+            _bind_vertical_scroll(tab_canvas, tab_canvas)
         foot = ttk.Frame(wrapper)
         foot.pack(fill="x", pady=(12, 0))
         ttk.Button(foot, text="Restore defaults", command=reset_fields).pack(side="left")
@@ -3910,23 +3973,6 @@ def launch_gui(db_path=None):
 
     def method_changed(_event=None):
         invalidate_result()
-
-    def bind_scrolling(widget, target):
-        def wheel(event):
-            units = (
-                (-1 if event.num == 4 else 1)
-                if event.num in (4, 5)
-                else (
-                    -max(1, abs(event.delta) // 120)
-                    if event.delta > 0
-                    else max(1, abs(event.delta) // 120)
-                )
-            )
-            target.yview_scroll(units, "units")
-            return "break"
-
-        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            widget.bind(sequence, wheel)
 
     def refresh_set_label(key):
         full = dataset_cache[key]
@@ -4087,6 +4133,7 @@ def launch_gui(db_path=None):
         horizontal.grid(row=1, column=0, sticky="ew")
         details_area.columnconfigure(0, weight=1)
         details_area.rowconfigure(0, weight=1)
+        _bind_vertical_scroll(details_area, tree)
         tree.bind("<Button-1>", lambda event: prescription_click(event, key))
         tree.bind("<space>", lambda event: prescription_space(event, key))
         tab_views[key] = {"frame": frame, "ab": ab, "summary": summary, "tree": tree}
@@ -4178,8 +4225,8 @@ def launch_gui(db_path=None):
         elif y + h > top + height:
             selection_canvas.yview_moveto((y + h - height) / full_height)
 
-    bind_scrolling(selection_canvas, selection_canvas)
-    bind_scrolling(check_items, selection_canvas)
+    _bind_vertical_scroll(check_frame, selection_canvas)
+    _bind_vertical_scroll(check_hscroll, selection_canvas)
 
     def refresh_sets(prefer_id=None, enable_new=False):
         previous_checks = {key: var.get() for key, var in enabled_vars.items()}
@@ -4210,7 +4257,7 @@ def launch_gui(db_path=None):
                 textvariable=set_labels[key],
             )
             button.pack(anchor="w", padx=4, pady=4)
-            bind_scrolling(button, selection_canvas)
+            _bind_vertical_scroll(button, selection_canvas)
             button.bind("<FocusIn>", reveal_set)
         sync_prescription_tabs(
             prefer_id=prefer_id if prefer_id is not None else old_focus, refresh=True
@@ -4304,6 +4351,7 @@ def launch_gui(db_path=None):
             "<Configure>", lambda e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all"))
         )
         sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfigure(canvas_id, width=e.width))
+        _bind_vertical_scroll(scrolling, sc_canvas)
         rows = []
         next_row_id = 0
 
@@ -4354,6 +4402,7 @@ def launch_gui(db_path=None):
             ttk.Button(frame, text="Remove", command=lambda: remove_row(row)).grid(
                 row=0, column=5, sticky="e", padx=(6, 2)
             )
+            _bind_vertical_scroll(frame, sc_canvas)
             rows.append(row)
             sc_canvas.yview_moveto(1.0)
 
