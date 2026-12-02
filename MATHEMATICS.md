@@ -201,7 +201,9 @@ The enclosing rectangle has area $\Delta E\,\Delta C$, with $\Delta E$ the EQD2 
 
 On either axis, a candidate subgroup consists of consecutive observations in sorted order. It must contain at least three observations and a strict majority of all observed points. Each gap to an adjacent point outside the subgroup must exceed the subgroup's span on that axis. On the other axis, the subgroup span must be at most 75% of the full observed range. At least one outside point is required.
 
-Among eligible subgroups, the app chooses the one with the most observations, then the smallest relative enclosing area, then the smallest sum of relative widths. Each relative width is the subgroup span divided by the full range on that axis. An axis with zero full range contributes zero relative width. The shaded rectangle spans the chosen subgroup's observed minima and maxima.
+Among eligible subgroups, the app chooses the one with the most observations, then the smallest relative enclosing area, then the smallest sum of relative widths. Each relative width is the subgroup span divided by the full range on that axis. An axis with zero full range contributes zero relative width.
+
+The app then checks whether a more compact subgroup is separated by a gap within the selected group. This second search measures the adjacent gaps within the selected group and uses the same ranking, strict-majority requirement, and relative widths based on all observations. If a subgroup meets these conditions, the shaded rectangle encloses its observed minima and maxima. Otherwise, the rectangle encloses the original group.
 
 ### Beta regression
 

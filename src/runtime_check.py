@@ -600,6 +600,22 @@ def check_clinical_evaluation(app, folder):
     np.testing.assert_array_equal(np.sort(cluster["indices"]), [2, 3, 4, 5])
     np.testing.assert_allclose(cluster["maximum"] - cluster["minimum"], [6, 11])
     np.testing.assert_allclose(cluster["area_percent"], 100)
+    # The seven manuscript outcomes include a tighter majority within the dose group.
+    updated_control = {(79.2, 44): 96.0, (40.0, 5): 96.4}
+    study_rows = [
+        replace(p, local_control_pct=updated_control.get((p.total_gy, p.fractions), p.local_control_pct))
+        for p in app.PROSTATE_SET["prescriptions"]
+    ]
+    study_set = {**app.PROSTATE_SET, "prescriptions": study_rows}
+    study_fit = app.analyze_selected([study_set], 0.01, 50.0, 0.01)["sets"][0]
+    study = app.build_analysis(study_fit)["clinical"]
+    np.testing.assert_array_equal(np.sort(study["cluster"]["indices"]), [1, 3, 5, 6])
+    np.testing.assert_allclose(study["cluster"]["minimum"], [75.55224, 96.0], atol=1e-5)
+    np.testing.assert_allclose(study["cluster"]["maximum"], [77.63659, 99.4], atol=1e-5)
+    # A change of units and reversed control order must preserve membership.
+    transformed = study["points"] * [0.001, -0.01] + [0, 1]
+    indices = app._clinical_cluster(transformed[::-1])
+    np.testing.assert_array_equal(np.sort(len(transformed) - 1 - indices), [1, 3, 5, 6])
     mean, lower, upper = app._beta_control_prediction(clinical["beta"], clinical["mean"][0])
     assert 0 < lower < mean < upper < 100
     selection = app.PrescriptionsSelection()

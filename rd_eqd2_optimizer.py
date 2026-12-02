@@ -1813,11 +1813,9 @@ def build_analysis(dataset, progress=None):
     return analysis
 
 
-def _clinical_cluster(points, progress=None):
-    """Find a compact strict majority separated by a gap on either axis."""
+def _separated_clinical_group(points, minimum, widths, progress):
+    """Find the largest compact group separated on either axis."""
     count = len(points)
-    minimum = max(3, count // 2 + 1)
-    widths = np.ptp(points, axis=0)
     best = None
     best_score = None
     for axis in (0, 1):
@@ -1845,8 +1843,27 @@ def _clinical_cluster(points, progress=None):
                 score = (-(right - left), np.prod(relative_span), np.sum(relative_span))
                 if best_score is None or score < best_score:
                     best, best_score = order[left:right], score
-    _report_progress(progress, 1, "Prescription cluster evaluated")
     return best
+
+
+def _clinical_cluster(points, progress=None):
+    """Refine a separated group while retaining a strict majority of all points."""
+    count = len(points)
+    minimum = max(3, count // 2 + 1)
+    cluster = None
+    if count > minimum:
+        widths = np.ptp(points, axis=0)
+        cluster = _separated_clinical_group(
+            points, minimum, widths, _progress_span(progress, 0, .5)
+        )
+        if cluster is not None and len(cluster) > minimum:
+            refined = _separated_clinical_group(
+                points[cluster], minimum, widths, _progress_span(progress, .5, 1)
+            )
+            if refined is not None:
+                cluster = cluster[refined]
+    _report_progress(progress, 1, "Prescription cluster evaluated")
+    return cluster
 
 
 def _fit_control_beta(eqd2, control, varying_dose, progress=None):
