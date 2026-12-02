@@ -1,251 +1,157 @@
 # RD EQD2 Optimizer
 
-RD EQD2 Optimizer is a Python desktop app for comparing fractionation schedules on the Resilience–Depletion (RD) scale. It estimates the shoulder descriptor Dq by minimizing the dispersion of equivalent doses in 2 Gy fractions (EQD2) across selected prescriptions. It also calculates BED, compares RD and LQ results, and plots observed local tumor control against RD EQD2.
+RD EQD2 Optimizer compares radiotherapy fractionation schedules using the Resilience–Depletion (RD) model. Given a set of prescriptions and a fixed α/β input, it fits the shoulder parameter Dq by minimizing the dispersion of their equivalent doses in 2 Gy fractions (EQD2). The app reports RD and linear–quadratic (LQ) values for EQD2 and biologically effective dose (BED), relates the fitted RD EQD2 values to observed local tumor control, and tests how the calibration changes with prescription selection and α/β. See the [mathematical reference](MATHEMATICS.md) for the model, statistics, and fitting procedures.
 
-The first launch opens a prostate preset with ten prescriptions at α/β = 1.5 Gy. For the model, the calibration procedure, and the outcome analysis, see the [mathematical reference](MATHEMATICS.md).
+## Run the app
 
-## Installation
-
-### Desktop downloads
-
-Download the package for your operating system from the [latest GitHub release](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest). Each package includes the Python runtime and dependencies.
+Download a package from the [latest desktop release](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest). Each package includes the Python runtime and dependencies.
 
 | Platform | Download | Launch |
 | --- | --- | --- |
 | Windows x64 | [Portable executable](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-Windows-x86_64.exe) | Open the downloaded `.exe`. |
 | macOS Apple silicon | [App archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-macOS-arm64.zip) | Extract the archive and open `RD_EQD2_Optimizer.app`. |
 | macOS Intel | [App archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-macOS-x86_64.zip) | Extract the archive and open `RD_EQD2_Optimizer.app`. |
-| Linux x64 | [Executable archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-Linux-x86_64.tar.gz) | Extract the archive and run `./RD_EQD2_Optimizer` in a graphical session. |
+| Linux x64 | [Executable archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-Linux-x86_64.tar.gz) | Extract the archive and run `./RD_EQD2_Optimizer` from a graphical session. |
 
-The Linux build targets Ubuntu 22.04 and compatible desktop distributions. The Windows executable is unsigned and the macOS downloads are unnotarized. The release includes [SHA-256 checksums](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/SHA256SUMS.txt) for all four packages.
+The Linux package targets Ubuntu 22.04 and compatible desktop distributions. The Windows executable is unsigned and the macOS packages are unnotarized. [SHA-256 checksums](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/SHA256SUMS.txt)
 
-### Python application
+### Run from Python
 
-Install Python 3.11 or 3.12 with pip and Tcl/Tk. Clone or download the repository and run the following from its root.
+Use Python 3.11 or 3.12 with pip and Tcl/Tk. From the repository root, install and run the app.
 
 ```sh
 python -m pip install .
 rd-eqd2-optimizer
 ```
 
-If you downloaded the standalone `rd_eqd2_optimizer.py` file, install the dependencies and run it directly.
+To run the standalone script, keep it alongside [requirements.txt](requirements.txt), install the dependencies, and launch the script directly.
 
 ```sh
-python -m pip install numpy==2.2.6 matplotlib==3.10.3 scipy==1.17.0 sympy==1.14.0
+python -m pip install -r requirements.txt
 python rd_eqd2_optimizer.py
 ```
 
-## Desktop interface
-
-The left column groups prescription sets and optimization settings. Drag the divider between the two boxes to adjust their heights, or the divider beside the workspace to adjust their widths. **New set**, **Edit set**, **Import…**, and **Export…** manage the selected set. All prescription-management commands are in the **Prescriptions** menu. **File** provides saving, printing, and result exports; **Help** includes parameter guidance.
-
-The workspace has two main tabs. **Prescriptions** contains a subtab for each selected prescription set. **Results** contains **Optimization profile**, **EQD2 dispersion**, **Clinical evaluation**, and **Robustness**. Buttons within each group share the same dimensions. Keyboard shortcuts: **Ctrl+N** creates a set, **Ctrl+O** imports one, **Ctrl+R** runs optimization, **Ctrl+S** saves the selected plot, and **Ctrl+P** opens its print preview.
-
-**Run optimization** is disabled in the button and menu when no set is selected, or when any selected set contains fewer than two checked prescriptions. **Analysis…** becomes available only after a successful run. Changing inputs clears the old results and disables analysis until another run succeeds.
-
 ## Run an optimization
 
-1. Select **Prostate — 10 prescriptions**, create a set, or import a CSV.
-2. In **Prescriptions**, check **Optimize** for at least two prescriptions per selected set.
-3. Enter **α/β (Gy)** for each set. Use **Save α/β** to store the value for future sessions.
-4. Set the q search interval and step, and choose **SSE**, **SD**, or **Range**.
-5. Click **Run optimization**, then use the result tabs to inspect the profile, EQD2 dispersion, clinical evaluation, and robustness. **Analysis…** opens the full analysis in a separate window.
+1. Check a set in the **Prescription sets** sidebar. First launch selects **Prostate — 10 prescriptions**, with α/β = 1.5 Gy. Use **New set**, **Edit set**, or **Import…** to work with your own prescriptions.
+2. In **Prescriptions**, open the tab for the set and check **Optimize** for at least two rows. The set checkboxes in the sidebar control which sets are fitted. The row checkboxes control which prescriptions enter each fit.
+3. Enter a positive **α/β (Gy)** for each selected set. **Save α/β** stores the value for later sessions.
+4. In **Optimization settings**, enter the q interval and step, choose the minimization criterion, and set the near-optimal tolerance.
+5. Click **Run optimization**. The app fits each checked set independently and opens **Results**.
 
-A successful run opens the **Results** tab. Each set is optimized independently. Switching tabs preserves the current prescription selections and α/β entries. The **Optimize** checkboxes control which saved rows take part in the current fit.
+With all ten built-in prostate prescriptions and the default settings, the app gives Dq ≈ 3.4833 Gy, mean RD EQD2 ≈ 75.5906 Gy, and a sample SD of 2.9625 Gy.
 
-Minimization, clinical evaluation, and robustness calculations show a modal wait window with a progress bar, percentage, and **Cancel** button. The main and analysis windows are locked until the task finishes or acknowledges cancellation. **Cancel**, **Esc**, or closing the wait window stops the calculation at its next checkpoint. Cancelled work is discarded; any previous valid results remain available. Progress follows completed calculation stages and may pause during a fit. Robustness calculations requested during table export use the same wait window.
+Drag the dividers to resize the sidebar and its two panels. Use the mouse wheel over a list, table, form, or analysis summary to scroll vertically when its content extends beyond the visible area. **Ctrl+N** creates a set, **Ctrl+O** imports a CSV, and **Ctrl+R** runs the optimizer.
 
-With all ten built-in prostate prescriptions, the default search and SSE criterion give Dq ≈ 3.4833 Gy, mean EQD2 ≈ 75.5906 Gy, and sample SD ≈ 2.9625 Gy. The [sample CSV](samples/prostate.csv) contains the same prescription doses and fraction counts.
-
-### Parameters and search interval
-
-Enter a positive finite α/β value for q ≥ 0. The q < 0 branch uses the negative of that entered value. The candidate parameter q represents the shoulder displacement, and its fitted value is reported as Dq. The sign of α/β follows q.
-
-| Candidate q | RD response | α/β of the response |
-| --- | --- | --- |
-| q > 0 | Standard shoulder | Positive |
-| q = 0 | Single-hit linear law | Undefined |
-| q < 0 | Inverted shoulder | Negative |
-
-The default interval is −50 to +50 Gy with a step of 0.001 Gy. The grid includes zero once when the interval spans it. At q = 0, BED and EQD2 equal the total physical dose.
-
-Use a smaller step for a finer grid. If the application reports too many grid points, increase the step or narrow the interval.
-
-### Minimization criterion
-
-| Criterion | Quantity minimized |
-| --- | --- |
-| SSE | Sum of squared deviations of prescription EQD2 values from their mean |
-| SD | Sample standard deviation of EQD2 |
-| Range | Difference between the highest and lowest EQD2 |
-
-**Near-optimal bounds (%)** defines a tolerance above the minimum. The bounds use sample SD for SSE and SD fits and EQD2 range for range fits. The default tolerance is 5%.
-
-## Save and print
-
-In the main window, **File → Save plot…** saves the selected result plot. **File → Print plot…** opens a PDF in the system viewer; use that viewer’s Print command to choose a printer and print settings. Plot actions are enabled when a valid plot is selected in **Results**.
-
-The separate **Analysis…** window has its own **File** and **Export** menus. Use **Save plot…**, **Save tables…**, or **Print plot…** there. Plot saving and printing follow the selected dispersion or clinical plot. For prescription-value, summary, and robustness tables, use **Save tables…** or the table export commands. Other export formats remain available through **Export**.
-
-## Read the results
-
-The results table reports Dq, the signed α/β for the fitted branch, the minimized objective, mean EQD2, sample SD, relative standard deviation (RSD), trend measure η, EQD2 range, and profile bounds.
-
-A minimum marked **BOUNDARY** lies at a search endpoint. **Outside search** indicates that at least one profile-bound crossing lies beyond the selected interval.
-
-The main window shows four result tabs: **Optimization profile**, **EQD2 dispersion**, **Clinical evaluation**, and **Robustness**. The **Optimized set** dropdown selects the set used by the three analysis tabs. The optimization profile displays all fitted sets.
-
-**Analysis…** opens a separate window with five tabs for the selected optimized set.
-
-| Tab | Contents |
-| --- | --- |
-| **EQD2 dispersion** | RD and optional LQ EQD2 against dose per fraction, with a reference line and summary statistics |
-| **Clinical evaluation** | RD EQD2 against observed local tumor control, with summary statistics and a bounded beta fit when available |
-| **Prescription values** | Per-prescription RD and LQ BED and EQD2, observed local control, and dose differences |
-| **Summary & trends** | RD parameters, descriptive statistics, trend coefficients, and profile bounds |
-| **Robustness** | Leave-one-out recalibration and α/β sensitivity |
-
-At Dq = 0, the sensitization rate s is displayed as **N/A**. At α/β = −2 Gy, the LQ EQD2 reference denominator is zero and the comparison is displayed as **N/A**. With other negative α/β values, LQ extrapolations can produce negative equivalent doses.
-
-**Prescription labels** places dose/fraction labels beside the points inside the dispersion and clinical plots, including saved images and print previews. Labels adjust around nearby points and other labels; the dispersion plot uses blue for RD and orange for LQ, with a shared label where the markers coincide.
-
-### Clinical evaluation
-
-1. In **New prescriptions set** or **Edit prescriptions set**, enter **Local tumor control (%)** on each row with an observed outcome. A blank cell represents missing data. A value of 0 represents observed 0% local control. For CSV import, use `local_control_pct`.
-2. Run the optimization with the desired prescriptions. The Dq fit uses the total doses and fraction counts of all checked rows.
-3. Select **Clinical evaluation** in the results area, or open **Analysis… → Clinical evaluation**. Each checked row with an outcome contributes one equally weighted point using its RD EQD2 at the fitted Dq.
-
-The plot and summary show means, observed minimum–maximum ranges, a linear trend, and R² where defined. In both the main window and the separate analysis window, **Clinical evaluation** contains two subtabs: **Analysis** groups the scrollable basic analysis and beta-regression results; **Plot** contains the graph, display controls, and image export. Save and print plot commands are enabled on the **Plot** subtab when clinical data are available. A shaded rectangle marks a compact majority subgroup when the [cluster rule](MATHEMATICS.md#clinical-evaluation) is met. The summary compares the enclosing areas on the RD and LQ scales for the same observations when the ratio is defined.
-
-Use **Beta mean** to show the fitted mean curve and **95% beta interval** to overlay the central conditional outcome interval. The dose-dependent fit requires at least four observations with varying EQD2 and varying local control. At constant EQD2, three or more varying outcomes can support an intercept-only fit. Use **Export clinical evaluation plot…** to save the figure.
-
-### Robustness analysis
-
-Open the **Robustness** tab in the analysis window and click **Run robustness**. Leave-one-out analysis requires at least three prescriptions.
-
-To assess α/β sensitivity, enter comma-separated positive reference values. Each reference value is used for q ≥ 0 and its negative is used for q < 0.
+Calculations display progress in a separate window. Use **Cancel** or **Esc** to stop at the next calculation checkpoint. The app applies results after a run completes. Changing the selected sets, prescription inputs, or optimization settings clears the displayed fit until you run it again.
 
 ## Manage prescription sets
 
-Use **New prescriptions set**, **Edit prescriptions set**, and **Delete prescriptions set** to manage saved data. Each prescription requires a name, a positive total dose in Gy, and a positive integer number of fractions.
+Use **New set** or **Edit set** to open the editor. Enter a set name, a positive α/β, and at least two prescriptions. Each row needs a unique name within the set, a positive total dose in Gy, and a positive integer fraction count. Use **+ Add prescription** and **Remove** to change the rows. Enter an observed **Local tumor control (%)** from 0 to 100 where available. Leave the cell blank when the outcome is unknown. Click **Save prescriptions set** to store the edits.
 
-The first prescription with 2 Gy per fraction supplies the automatic reference for the dispersion plot. In the prostate preset, this is 78 Gy in 39 fractions. In the set editor, select a row's **Reference** button to override the choice or **Automatic reference** to restore it. The analysis window fills **Reference EQD2 (Gy)** with the reference row's RD EQD2 at the fitted Dq, even if that row is unchecked for optimization. You can also enter a plot reference directly in the analysis window. All EQD2 calculations use 2 Gy as the reference fraction size.
+To remove a saved set, select its tab and choose **Prescriptions → Delete prescriptions set**.
 
-Use **Export prescriptions set…** to save the checked prescriptions in the viewed set as a CSV with the current α/β and any entered outcomes. Keep the reference row checked to include its reference marker in the CSV. Use **Import prescriptions set…** to open a CSV in the editor and review it before saving.
+The first prescription with 2 Gy per fraction supplies the automatic reference line in **EQD2 dispersion**. Use the **Reference** radio button on a row to choose a different prescription. The line shows that prescription's RD EQD2 at the fitted Dq, even when the row is unchecked for optimization. All EQD2 calculations use 2 Gy as the reference fraction size.
 
-| Column | Contents |
+### Import and export a set
+
+Use **Import…** to open a CSV in the editor and review it before saving. Start with the [sample prescription CSV](samples/prostate.csv).
+
+| CSV column | Required | Value |
+| --- | --- | --- |
+| `name` | Yes | Prescription name |
+| `total_gy` | Yes | Total physical dose in Gy |
+| `fractions` | Yes | Number of fractions |
+| `prescriptions_set` | No | Set name. If absent, the editor uses the filename. |
+| `alpha_beta` | No | Positive α/β in Gy. If absent, enter it in the editor. |
+| `is_reference` | No | Use `1` for the reference row and `0` or blank for the other rows. |
+| `local_control_pct` | No | Observed local tumor control percentage. Enter `97.5` for 97.5% and leave unknown outcomes blank. |
+
+Each UTF-8 file holds one set with at least two prescriptions. If you repeat the set name or α/β across rows, use the same value throughout. **Export…** writes the checked prescriptions in the viewed set with its current α/β and any recorded outcomes. Keep the reference row checked to include its reference marker in the CSV.
+
+## Optimization settings
+
+The search evaluates candidate q values and reports the minimizing value as Dq. The default search runs from −50 to +50 Gy in 0.001 Gy steps. The grid includes both endpoints and includes zero when it lies in the interval. The app refines interior minima between neighboring grid points. If the grid exceeds the point limit, increase the step or narrow the interval.
+
+Positive q uses the entered α/β and describes a standard shoulder. Negative q uses the negative of the entered α/β and describes an inverted shoulder. At q = 0, the RD response is linear and BED and EQD2 both equal the total physical dose.
+
+| Minimization criterion | Quantity minimized |
 | --- | --- |
-| `name` | Prescription name |
-| `total_gy` | Total dose in Gy |
-| `fractions` | Number of fractions |
-| `prescriptions_set` | Set name |
-| `alpha_beta` | α/β input for q ≥ 0, in Gy |
-| `is_reference` | Optional 1 for the chosen reference row, 0 or blank otherwise; at most one row may be marked |
-| `local_control_pct` | Optional observed local tumor control percentage from 0 to 100 |
+| Sum of squared deviations (SSE) | Sum of squared EQD2 deviations from the set mean |
+| Standard deviation (SD) | Sample standard deviation of the EQD2 values |
+| Range | Highest minus lowest EQD2 |
 
-The first three columns are required. A file holds one prescription set with unique prescription names. When the set name is omitted, the editor uses the filename. Start with the [prostate CSV example](samples/prostate.csv).
+**Near-optimal bounds (%)** specifies how far the reported profile measure may rise above its minimum, within the interval connected to the selected fit. The app uses sample SD for the SSE and SD criteria and EQD2 range for the range criterion. The default tolerance is 5%.
 
-## Export data and plots
+## Read the results
 
-| Control | Output |
+The **Calibration summary** gives one row per optimized set with the selected α/β, fitted Dq, objective value, mean EQD2, sample SD, relative standard deviation (RSD), trend measure η, range, and profile bounds. η measures the absolute change in the fitted EQD2 trend across the observed range of doses per fraction, expressed as a percentage of mean EQD2. **BOUNDARY** marks a minimum at an endpoint of the search interval. **Outside search** means the app found no tolerance crossing on at least one side of the minimum within that interval.
+
+| Results view | What it shows |
 | --- | --- |
-| **Export results + graph** | `grid_results.csv`, `optimal_schedules.csv`, and `range.png` |
-| **Export image…** | The optimization profile in PDF, JPG, PNG, EPS, or SVG |
-| **Export dispersion plot…** and **Export clinical evaluation plot…** | The corresponding analysis figures in the same five formats |
-| **Export tables…** | Analysis tables in CSV, TSV, JSON, or LaTeX, with options to include robustness results and dispersion plots |
+| **Optimization profile** | The selected objective across q for all fitted sets, with the minima and available profile bounds. |
+| **EQD2 dispersion** | RD EQD2 versus dose per fraction at the fitted Dq, with optional LQ points, prescription labels, and a 95% interval for mean RD EQD2. Enter a positive **Reference EQD2 (Gy)** or leave it blank to hide the line, then click **Apply**. |
+| **Clinical evaluation** | The relationship between fitted RD EQD2 and the recorded local control percentages. |
+| **Robustness** | Leave-one-out recalibrations and α/β sensitivity. |
 
-Use **Plot settings…** to style the optimization profile. Image export accepts a resolution in pixels per inch. PDF, EPS, and SVG preserve vector lines and text.
+Use **Optimized set** to select the set shown in the three analysis tabs. **Analysis…** opens those views in a separate window and adds **Prescription values**, which lists RD and LQ BED and EQD2 for each checked prescription, and **Summary & trends**, which lists the model parameters and descriptive statistics.
 
-## Command-line use
+The LQ comparison uses the signed α/β of the fitted branch, or the entered positive value at Dq = 0. At α/β = −2 Gy, LQ EQD2 is undefined and appears as **N/A**. At Dq = 0, the RD sensitization rate is also shown as **N/A**.
 
-Use the `rd-eqd2-optimizer` command after installing the Python project. For the standalone file, use `python rd_eqd2_optimizer.py` in its place.
+### Clinical evaluation
+
+Open **Clinical evaluation → Analysis** for the number of observations, means, ranges, and the linear trend with R² when defined. Open **Clinical evaluation → Plot** to see one point for each checked prescription with a recorded outcome, with its fitted RD EQD2 on the horizontal axis and observed local control on the vertical axis. All checked prescriptions contribute to the Dq calibration through their doses and fraction counts. Each recorded outcome carries equal weight in the clinical analysis.
+
+When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points. The summary reports RD enclosing area as a percentage of LQ enclosing area where the ratio is defined, using the same observed prescriptions on both scales. [Cluster rule and area calculation](MATHEMATICS.md#enclosing-rectangles-and-clusters)
+
+**Beta mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% beta interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. When a beta fit is unavailable, the analysis gives its status and the observed results remain available. [Beta regression details](MATHEMATICS.md#beta-regression)
+
+### Robustness
+
+In **Robustness**, enter one or more comma-separated positive α/β values in Gy and click **Run robustness**. The sensitivity table shows how recalibration at each input affects Dq and the EQD2 distribution.
+
+For sets with at least three checked prescriptions, **Leave-one-out** refits Dq after omitting each prescription in turn, then evaluates the omitted prescription's EQD2 at that fit. The view reports how far each held-out EQD2 falls from the remaining prescriptions' mean and gives the root mean square of those deviations. When dose per fraction varies, the view also reports the Dq that makes the EQD2 trend as close to horizontal as possible within the search interval.
+
+## Save, print, and export
+
+Select a plot and choose **File → Save plot…** (**Ctrl+S**) to save it in PDF, JPG, PNG, EPS, or SVG. **File → Print plot…** (**Ctrl+P**) opens a PDF in the system viewer. Use that viewer's Print command to choose a printer and page settings. For clinical results, select the **Plot** subtab before saving or printing.
+
+The main window lists these additional commands under **File → Export results**. The separate analysis window also offers the analysis exports.
+
+| Command | Output |
+| --- | --- |
+| **Export results + graph** | `grid_results.csv`, `optimal_schedules.csv`, and the optimization profile as `range.png`. |
+| **Export image…** | The optimization profile with a selectable format and resolution. |
+| **Export dispersion plot…** | EQD2 dispersion for the current optimized set. |
+| **Export clinical evaluation plot…** | Local control versus RD EQD2 for the current optimized set with recorded outcomes. |
+| **Export tables…** | CSV, TSV, LaTeX, or JSON analysis tables for the current set or all optimized sets, with optional robustness results and dispersion plots. |
+
+Use **Plot settings…** to change the optimization profile's labels, axes, typography, and styling. In image export dialogs, PPI controls raster resolution. PDF, EPS, and SVG preserve vector lines and text.
+
+## Run in batch mode
+
+Install the Python project to use `rd-eqd2-optimizer`, or substitute `python rd_eqd2_optimizer.py` when running the script directly.
 
 ```sh
 rd-eqd2-optimizer --batch --dataset prostate --out results/prostate
-rd-eqd2-optimizer --batch --csv samples/prostate.csv --ab 1.5 --dq-start 0 --dq-end 50 --dq-step 0.01 --out results/csv
+rd-eqd2-optimizer --batch --csv samples/prostate.csv --dq-start 0 --dq-end 50 --dq-step 0.01 --out results/csv
 rd-eqd2-optimizer --batch --set "Prostate — 10 prescriptions" --out results/saved
 ```
 
-The built-in and saved-set commands use their respective α/β values unless `--ab` overrides them. A CSV uses its `alpha_beta` value when provided and defaults to 1.5 Gy otherwise. Choose `--method sse`, `--method sd`, or `--method range` to set the objective. Batch mode writes the optimization grid, prescription values, and profile image. Use the GUI for clinical evaluation and robustness exports. Run `rd-eqd2-optimizer --help` for all options.
+A batch run uses all prescriptions in the chosen set. It takes α/β from the preset, CSV, or saved set. A CSV without `alpha_beta` uses 1.5 Gy. Use `--ab` to override α/β and `--bound-pct` to set the profile tolerance. Choose the objective with `--method sse`, `--method sd`, or `--method range`. Run `rd-eqd2-optimizer --help` to see all arguments.
 
-### Python prescription objects
-
-Each `Prescription` contains its name, total dose, fraction count, and optional observed local tumor control. The outcome stays with the prescription through editing, selection, SQLite storage, analysis, and CSV export.
-
-```python
-from dataclasses import replace
-from rd_eqd2_optimizer import Prescription
-
-prescription = Prescription("Fuller SBRT", 38, 4, local_control_pct=99.0)
-renamed = replace(prescription, name="Renamed prescription")
-print(renamed.dose_per_fraction_gy)  # 9.5
-```
-
-Use `None` for an unknown outcome; 0 and 100 are valid observed percentages. Objects validate their fields when created. Calculation and storage functions also accept three-value rows `(name, total_gy, fractions)` with an unknown outcome, or four-value rows including `local_control_pct`, and normalize them to prescription objects. The batch `optimal_schedules.csv` includes the outcome alongside the physical prescription and calculated EQD2.
+The output folder contains the optimization grid, fitted per-prescription EQD2 values with any recorded outcomes, and the profile image. Use the desktop analysis views for clinical and robustness outputs.
 
 ## Saved data
 
-The app stores its data under `%USERPROFILE%\.rd_dq_optimizer` on Windows and `~/.rd_dq_optimizer` on macOS and Linux. The Python application and desktop downloads share these paths for the same user account.
+The default data folder is `%USERPROFILE%\.rd_dq_optimizer` on Windows and `~/.rd_dq_optimizer` on macOS and Linux. The Python app and desktop downloads use the same default folder for a given user account.
 
 | File | Contents |
 | --- | --- |
-| `prescriptions.sqlite3` | Saved prescription sets, α/β values, reference choices, and local control |
-| `plot_settings.json` | Saved optimization plot preferences |
-| `application.log` | Output from windowed builds without a console |
+| `prescriptions.sqlite3` | Saved prescriptions, α/β inputs, reference choices, and local control values |
+| `plot_settings.json` | Saved optimization profile settings |
+| `application.log` | Output from windowed builds that lack a console |
 
-Close the app before copying `prescriptions.sqlite3` as a backup. Use `--db` or the `RD_DQ_DB_PATH` environment variable to select a different database.
+Close the app before copying `prescriptions.sqlite3` as a backup. Use `--db` or set `RD_DQ_DB_PATH` to open a different prescription database.
 
-The original eight-prescription prostate set is updated in place if its prescription rows match the original preset. Saved α/β and reference choices carry forward. If you edited the rows under the original set name, the ten-prescription preset appears alongside your saved set.
-
-## Build a desktop package
-
-Run the build on the target platform with 64-bit Python 3.11 or 3.12, pip, venv, and Tcl/Tk. Enable a graphical session for the runtime checks.
-
-```text
-python tools/build.py Build Release
-```
-
-The build installs pinned dependencies in `.venv-build`, runs source and packaged-app checks, and writes the app and build manifest to `dist/Release`. On headless Linux, use `xvfb-run -a python tools/build.py Build Release`. On Windows, `Build.cmd Build Release` also works. Set `RD_PYTHON` to the full path of `python.exe` if the Windows launcher cannot find your interpreter.
-
-Desktop builds on GitHub are **manual only**. Commits, pull requests, merges, and package-version changes do not start a build. Use the standalone Python file to evaluate changes before requesting a desktop build.
-
-To build and publish desktop downloads:
-
-1. For a new release, set a new version in `pyproject.toml` and commit it to `main`. Existing published versions are not overwritten.
-2. Open **Actions → Build desktop apps → Run workflow**.
-3. Select **main**, then click **Run workflow**.
-
-The [workflow](.github/workflows/desktop-release.yml) builds and tests Windows x64, macOS Apple silicon, macOS Intel, and Linux x64. Publication runs only after all four platform checks pass. Packages and checksums are uploaded to a draft, and the release becomes public only after every upload succeeds. If a build or upload fails, the last published release remains available. A manual run on another branch produces build artifacts without publishing a release.
-
-### Sign local Windows Debug builds
-
-Install a Windows 10 or Windows 11 SDK with SignTool. In PowerShell, open the repository folder and run:
-
-```powershell
-py -3.12 tools\debug_signing.py setup
-```
-
-Read the certificate trust description and type `TRUST` to confirm. Windows may also ask you to confirm trusting the certificate. The setup creates a one-year RSA code-signing certificate and trusts its public certificate in the current user's Root and TrustedPublisher stores. The non-exportable private key remains in the current user's Personal certificate store; it is not written to the repository. Only the certificate thumbprint is saved in `%LOCALAPPDATA%\RD_EQD2_Optimizer\debug-signing.json`. Repeating setup reuses an existing unexpired certificate.
-
-Build and run the local Debug copy:
-
-```powershell
-.\Build.cmd Build Debug
-.\dist\Debug\RD_EQD2_Optimizer\RD_EQD2_Optimizer.exe
-```
-
-Configured Debug builds sign the executable, verify its Authenticode signature, then run the executable's checks. Release builds do not use the development certificate. The certificate provides trust for local testing under the configured Windows account, not other computers or public distribution. Smart App Control requires a certificate issued by a trusted provider and can still block this locally signed executable.
-
-To stop signing Debug builds, delete the local `debug-signing.json` settings file. To remove the development certificate's trust, run `certmgr.msc` and remove the certificate named **RD EQD2 Optimizer Local Debug** from **Trusted Root Certification Authorities → Certificates**, **Trusted Publishers → Certificates**, and **Personal → Certificates**, matching its thumbprint to the value printed during setup.
-
-## Troubleshooting
-
-| Problem | Action |
-| --- | --- |
-| Missing NumPy, Matplotlib, SciPy, or SymPy | Run `python -m pip install -r requirements.txt` with the interpreter used to launch the application. |
-| Tkinter is unavailable | Install Tcl/Tk support for the selected Python interpreter. |
-| Build exits with code −1610612730 (0xA0000006) | Python Install Manager could not launch the requested runtime with automatic installation disabled. Run `py install 3.12`, then build again. |
-| Too many grid points | Increase q step or narrow the interval. |
-| A Windows executable reports a startup error | Check `application.log` in the data folder. |
-
-RD EQD2 Optimizer is distributed under the [MIT License](LICENSE).
+For build and release instructions, see [Build desktop packages](BUILDING.md). RD EQD2 Optimizer is distributed under the [MIT License](LICENSE).

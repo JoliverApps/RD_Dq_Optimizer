@@ -175,7 +175,7 @@ $$
 
 These quantities describe the selected prescription distribution.
 
-Leave-one-out analysis repeats the optimization with each prescription omitted. α/β sensitivity analysis repeats it for each entered positive reference value, applying the q-dependent sign during every search.
+Leave-one-out analysis repeats the optimization with each prescription omitted. The held-out deviation is the omitted prescription's EQD2 at the refitted Dq minus the mean EQD2 of the retained prescriptions. The held-out RMSE is the root mean square of these deviations. The α/β sensitivity analysis repeats the optimization for each entered positive reference value, applying the q-dependent sign during every search. If fraction doses vary, the horizontal-trend calculation finds the q that minimizes the absolute slope of EQD2 against dose per fraction within the selected search interval.
 
 ## LQ comparison
 
@@ -219,6 +219,8 @@ When any observed proportion is exactly 0 or 1, the beta likelihood uses $[y_i(N
 
 The curve shows $100\mu_i$ and the optional band shows the fitted beta distribution's 2.5th and 97.5th percentiles, expressed as percentages. The band describes conditional outcome variability at the fitted parameters. The app also reports the fitted mean and central interval at $\bar E$.
 
+The numerical fit evaluates the mean and its complement directly from opposite signs of the logit. This preserves precision when the mean approaches one. The observed points, descriptive statistics, and linear trend remain available whenever a beta fit is unavailable.
+
 ## Implementation reference
 
 The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
@@ -236,3 +238,16 @@ The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
 | `clinical_evaluation` | EQD2 and observed local control summary |
 | `_clinical_cluster` | Enclosing rectangle selection |
 | `_fit_control_beta`, `_beta_control_prediction` | Conditional beta fit, mean, and interval |
+
+### Prescription data in Python
+
+A `Prescription` stores a name, total dose in Gy, fraction count, and optional local control percentage. Dose per fraction is calculated from total dose and fraction count. Use `None` when local control is unknown. The observed endpoints 0% and 100% are both valid entries.
+
+```python
+from rd_eqd2_optimizer import Prescription
+
+prescription = Prescription("Fuller SBRT", 38, 4, local_control_pct=99.0)
+print(prescription.dose_per_fraction_gy)  # 9.5
+```
+
+Functions such as `analyze` and `PrescriptionStore.save_set` also accept three-value rows `(name, total_gy, fractions)` and four-value rows `(name, total_gy, fractions, local_control_pct)`. A three-value row represents a prescription with an unknown outcome.
