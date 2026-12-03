@@ -615,9 +615,9 @@ def check_plot_presentation(app, detail):
     assert all(line.get_marker() == "o" for line in ax.lines if line.get_visible())
 
     for kind, data, draw, display in (
-        ("dispersion", detail, app.draw_dispersion_plot, dict(show_lq=True, show_ci=True)),
+        ("dispersion", detail, app.draw_dispersion_plot, {"show_lq": True, "show_ci": True}),
         ("clinical", detail["clinical"], app.draw_clinical_plot,
-         dict(show_beta=True, show_interval=False, show_summary=False)),
+         {"show_beta": True, "show_interval": False, "show_summary": False}),
     ):
         defaults = app.plot_output_defaults(kind, data, dict(display, show_labels=True))
         style = app._plot_output_style(dict(defaults, bold_title=False, bold_axis_labels=True), defaults)
@@ -632,7 +632,7 @@ def check_plot_presentation(app, detail):
         else:
             # A compact export can show the full beta interval, summary, and a large legend font.
             fig.set_size_inches(3, 2.5)
-            display = dict(show_beta=True, show_interval=True, show_summary=True, show_labels=False)
+            display = {"show_beta": True, "show_interval": True, "show_summary": True, "show_labels": False}
             draw(fig, data, style=dict(style, legend_font=25), **display)
             fig.canvas.draw()
             ax = fig.axes[0]
@@ -690,7 +690,9 @@ def check_dispersion_overlays(app, detail):
     assert min(ax.get_yticks()) >= 0
 
     clinical = detail["clinical"]
-    for option, removed in zip(app.CLINICAL_OVERLAYS, ("Observed mean", "Linear fit", "Prescription cluster")):
+    for option, removed in zip(
+        app.CLINICAL_OVERLAYS, ("Observed mean", "Linear fit", "Prescription cluster"), strict=True
+    ):
         app.draw_clinical_plot(fig, clinical, show_beta=True, show_interval=True, **{option: False})
         ax = fig.axes[0]
         labels = [entry.get_text() for entry in ax.get_legend().get_texts()]
@@ -717,7 +719,7 @@ def check_complete_report(app, folder):
     tex = app.export_complete_report(detail, folder, "LaTeX")
     content = tex.read_text(encoding="utf-8")
     assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
-    assert set(p.name for p in tex.parent.iterdir()) == {
+    assert {p.name for p in tex.parent.iterdir()} == {
         "results.tex", "profile.pdf", "dispersion.pdf", "clinical.pdf",
     }
     assert all((tex.parent / name).read_bytes().startswith(b"%PDF")
@@ -1292,7 +1294,7 @@ def check_gui(app, db_path, result):
                 for target in ("analyze", "clinical_evaluation"):
                     entered = threading.Event()
 
-                    def slow_calculation(*args, **kwargs):
+                    def slow_calculation(*args, entered=entered, target=target, **kwargs):
                         report = kwargs.get("progress") if target == "analyze" else args[1]
                         entered.set()
                         for _ in range(500):
@@ -1300,7 +1302,7 @@ def check_gui(app, db_path, result):
                             threading.Event().wait(.01)
                         raise AssertionError("Cancellation was not delivered")
 
-                    def cancel_running():
+                    def cancel_running(entered=entered):
                         if not entered.is_set():
                             root.after(10, cancel_running)
                             return
@@ -1750,7 +1752,7 @@ def check_gui(app, db_path, result):
                 entries = [w for w in children(editor) if isinstance(w, tk.Entry)]
                 values = ["New observed set", "1.5", "A", "50", "25", "0", "B", "27", "3", "100"]
                 assert len(entries) == len(values)
-                for entry, value in zip(entries, values):
+                for entry, value in zip(entries, values, strict=True):
                     root.setvar(entry.cget("textvariable"), value)
                 button("Save prescriptions set", editor).invoke()
                 assert [p.local_control_pct for p in app.PrescriptionStore(db_path).find_set(

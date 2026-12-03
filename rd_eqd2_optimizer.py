@@ -377,7 +377,7 @@ class PrescriptionStore:
             data["reference_prescription"] = next(
                 (
                     row
-                    for row, saved in zip(data["prescriptions"], prescriptions)
+                    for row, saved in zip(data["prescriptions"], prescriptions, strict=True)
                     if saved["is_reference"]
                 ),
                 None,
@@ -694,6 +694,12 @@ DEFAULT_PLOT_TITLES = {
 }
 
 
+PLOT_FONTS = ("DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif", "monospace")
+PLOT_LINE_STYLES = ("-", "--", ":", "-.")
+PLOT_LEGEND_LOCATIONS = (
+    "best", "upper right", "upper left", "lower right", "lower left", "upper center", "lower center",
+)
+
 # These are presentation settings only: no influence on RD or optimization.
 # Blank titles and labels mean automatic RD-specific text for the chosen method.
 DEFAULT_PLOT_SETTINGS = {
@@ -765,13 +771,7 @@ def normalized_plot_settings(values=None):
         if not isinstance(cfg[key], bool):
             raise ValueError(f"{key} must be enabled or disabled.")
     cfg["font_family"] = str(cfg["font_family"]).strip()
-    if cfg["font_family"] not in (
-        "DejaVu Sans",
-        "DejaVu Serif",
-        "Liberation Sans",
-        "Liberation Serif",
-        "monospace",
-    ):
+    if cfg["font_family"] not in PLOT_FONTS:
         raise ValueError("Select a valid plot font family.")
     for key, lo, hi in (
         ("width_in", 3, 24),
@@ -794,19 +794,11 @@ def normalized_plot_settings(values=None):
         if not math.isfinite(num) or not lo <= num <= hi:
             raise ValueError(f"{key.replace('_', ' ').capitalize()} must be between {lo} and {hi}.")
         cfg[key] = num
-    if cfg["grid_style"] not in ("-", "--", ":", "-."):
+    if cfg["grid_style"] not in PLOT_LINE_STYLES:
         raise ValueError("Invalid grid line style.")
-    if cfg["line_style"] not in ("-", "--", ":", "-."):
+    if cfg["line_style"] not in PLOT_LINE_STYLES:
         raise ValueError("Invalid optimization-curve line style.")
-    if cfg["legend_location"] not in (
-        "best",
-        "upper right",
-        "upper left",
-        "lower right",
-        "lower left",
-        "upper center",
-        "lower center",
-    ):
+    if cfg["legend_location"] not in PLOT_LEGEND_LOCATIONS:
         raise ValueError("Invalid legend location.")
     for key in ("curve_color", "bounds_color"):
         cfg[key] = str(cfg[key]).strip()
@@ -830,13 +822,8 @@ def normalized_plot_settings(values=None):
         if not math.isfinite(value):
             raise ValueError(f"{key.replace('_', ' ').capitalize()} must be finite.")
         cfg[key] = value
-    for axis in ("y",):
-        if (
-            cfg[f"{axis}_min"] != ""
-            and cfg[f"{axis}_max"] != ""
-            and cfg[f"{axis}_min"] >= cfg[f"{axis}_max"]
-        ):
-            raise ValueError(f"{axis.upper()}-axis minimum must be smaller than maximum.")
+    if cfg["y_min"] != "" and cfg["y_max"] != "" and cfg["y_min"] >= cfg["y_max"]:
+        raise ValueError("Y-axis minimum must be smaller than maximum.")
     return cfg
 
 
@@ -1216,7 +1203,7 @@ def export(result, folder):
         for dataset in datasets:
             r = dataset["result"]
             i = r["idx"]
-            for p, value in zip(r["schedules"], r["eqd2"][i]):
+            for p, value in zip(r["schedules"], r["eqd2"][i], strict=True):
                 values = [p.name, p.total_gy, p.fractions, p.dose_per_fraction_gy, value, p.local_control_pct]
                 if multi and len(datasets) > 1:
                     values = [dataset["name"], r["signed_ab"], r["method"], r["q"][i]] + values
@@ -1293,8 +1280,7 @@ def export_image(result, filename, ppi=300):
                 box.set_alpha(1)
         if ax.get_legend() is not None:
             ax.get_legend().get_frame().set_alpha(1.0)
-    # The plotting routine already sets margins around the axis-bound Dq tag.
-    # Avoid tight_layout here: it otherwise reintroduces a large empty bottom.
+    # Preserve the profile margins unless the user selects tight cropping.
     ext_format = "jpeg" if ext in (".jpg", ".jpeg") else ext[1:]
     fig.savefig(
         destination,
@@ -1470,9 +1456,15 @@ def export_prescriptions_set(record, filename):
     reference = record.get("reference_prescription")
     reference_key = Prescription.from_value(reference).schedule_key if reference is not None else None
     table = [
-        dict(name=p.name, total_gy=p.total_gy, fractions=p.fractions, prescriptions_set=name,
-             alpha_beta=ab, is_reference=int(p.schedule_key == reference_key),
-             local_control_pct=p.local_control_pct)
+        {
+            "name": p.name,
+            "total_gy": p.total_gy,
+            "fractions": p.fractions,
+            "prescriptions_set": name,
+            "alpha_beta": ab,
+            "is_reference": int(p.schedule_key == reference_key),
+            "local_control_pct": p.local_control_pct,
+        }
         for p in rows
     ]
     if path.suffix.lower() == ".xlsx":
@@ -1709,7 +1701,9 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
     s = float(rates[0]) if dq != 0 else None
     beds = fraction_bed(input_ab, [dq], [p.dose_per_fraction_gy for p in r["schedules"]])[0]
     prescriptions = []
-    for index, (p, eqd2, per_fraction_bed) in enumerate(zip(r["schedules"], r["eqd2"][i], beds)):
+    for index, (p, eqd2, per_fraction_bed) in enumerate(
+        zip(r["schedules"], r["eqd2"][i], beds, strict=True)
+    ):
         _report_progress(progress, .2 * index / len(beds), "Calculating prescription values")
         name, total, n = p.schedule_key
         d = p.dose_per_fraction_gy
@@ -1887,7 +1881,7 @@ def _fit_control_beta(eqd2, control, varying_dose, progress=None):
     )
     _report_progress(progress, 1, "Beta distribution fit evaluated")
     if not fit.success or not np.isfinite(fit.fun) or any(
-        value - lo < 1e-4 or hi - value < 1e-4 for value, (lo, hi) in zip(fit.x, bounds)
+        value - lo < 1e-4 or hi - value < 1e-4 for value, (lo, hi) in zip(fit.x, bounds, strict=True)
     ):
         return None, "The outcomes do not support a stable beta distribution fit."
     return {
@@ -2284,7 +2278,7 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
              "sample_SD_Gy": float(result["sample_sd"][i]), "SSE_Gy2": float(result["sse"][i]),
              "range_Gy": float(result["spread"][i]),
              **{p.name + " EQD2 (Gy)": float(value)
-                for p, value in zip(result["schedules"], result["eqd2"][i])}}
+                for p, value in zip(result["schedules"], result["eqd2"][i], strict=True)}}
             for i, q in enumerate(result["q"])
         ]
     written = []
@@ -2579,16 +2573,16 @@ def _write_report_word(path, blocks):
             table.style = "Table Grid"
             table.autofit = False
             usable_width = section.page_width - section.left_margin - section.right_margin
-            for column, fraction in zip(table.columns, _report_column_widths(len(headings))):
+            for column, fraction in zip(table.columns, _report_column_widths(len(headings)), strict=True):
                 column.width = int(usable_width * fraction)
-            for cell, label in zip(table.rows[0].cells, headings):
+            for cell, label in zip(table.rows[0].cells, headings, strict=True):
                 cell.paragraphs[0].add_run(label).bold = True
             table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
             for row in rows:
-                for cell, value in zip(table.add_row().cells, row):
+                for cell, value in zip(table.add_row().cells, row, strict=True):
                     cell.text = value
             for row in table.rows:
-                for column, cell in zip(table.columns, row.cells):
+                for column, cell in zip(table.columns, row.cells, strict=True):
                     cell.width = column.width
     document.save(path)
 
@@ -2602,7 +2596,14 @@ def _write_report_pdf(path, blocks):
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import Image, KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.platypus import (
+        Image,
+        KeepTogether,
+        LongTable,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+    )
 
     fonts = Path(get_data_path()) / "fonts" / "ttf"
     for name, filename in (("RD Sans", "DejaVuSans.ttf"), ("RD Sans Bold", "DejaVuSans-Bold.ttf")):
@@ -2784,7 +2785,7 @@ def _label_plot_points(ax, points):
     if legend is not None and legend.get_visible():
         occupied.append(legend.get_window_extent(renderer).padded(2 * scale))
     placed = []
-    for (label, x, y, color), anchor in zip(points, positions):
+    for (label, x, y, color), anchor in zip(points, positions, strict=True):
         # One label suffices when the RD and LQ markers for a prescription coincide.
         if any(
             label == old_label and np.linalg.norm(anchor - old_anchor) < 10 * scale
@@ -2977,7 +2978,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
             bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 4.0},
         )
     handles, labels = ax.get_legend_handles_labels()
-    by_label = dict(zip(labels, handles))
+    by_label = dict(zip(labels, handles, strict=True))
     order = [
         "RD schedule EQD2",
         "RD linear trend",
@@ -3004,9 +3005,10 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
             _hide_negative_ticks(ax)
     _place_dispersion_annotations(ax, legend, float(rd.min()), upper)
     if show_labels:
-        points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue) for p, x, y in zip(rows, d, rd)]
+        points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue) for p, x, y in zip(rows, d, rd, strict=True)]
         if show_lq:
-            points += [(f"{p['D_Gy']:g}/{p['n']}", x, y, orange) for p, x, y in zip(rows, d, lq)]
+            points += [(f"{p['D_Gy']:g}/{p['n']}", x, y, orange)
+                       for p, x, y in zip(rows, d, lq, strict=True)]
         _label_plot_points(ax, points)
     return ax
 
@@ -3156,7 +3158,7 @@ def draw_clinical_plot(
         ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
     if show_labels:
         _label_plot_points(ax, [(f"{row['D_Gy']:g}/{row['n']}", x, y, "#16384b")
-                                  for row, x, y in zip(clinical["observations"], eqd2, control)])
+                                  for row, x, y in zip(clinical["observations"], eqd2, control, strict=True)])
 
 
 def _apply_analysis_plot_style(fig, axis, style):
@@ -3232,7 +3234,6 @@ PLOT_NAMES = {
     "dispersion": "EQD2 dispersion",
     "clinical": "Clinical evaluation",
 }
-PLOT_FONTS = ("DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif", "monospace")
 MANUAL_URL = "https://joliverapps.github.io/RD_Dq_Optimizer/"
 
 
@@ -3258,9 +3259,11 @@ def plot_output_defaults(kind, data=None, display=None):
                      x_label=r"Candidate parameter ($q$) [Gy]", y_label=PLOT_Y_LABELS[method])
     else:
         width, height = PLOT_DIMENSIONS[kind]
-        style = dict(width_in=width, height_in=height, font_family="DejaVu Sans",
-                     show_title=True, show_legend=True, show_grid=True, tight_crop=True,
-                     show_labels=display.get("show_labels", True), y_min="", y_max="")
+        style = {
+            "width_in": width, "height_in": height, "font_family": "DejaVu Sans",
+            "show_title": True, "show_legend": True, "show_grid": True, "tight_crop": True,
+            "show_labels": display.get("show_labels", True), "y_min": "", "y_max": "",
+        }
         if kind == "dispersion":
             show_lq = display.get("show_lq", True)
             has_lq = show_lq and (data is None or data["models"]["LQ"]["mean"] is not None)
@@ -3360,9 +3363,8 @@ PLOT_OUTPUT_GROUPS = {
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
-    "line_style": ("-", "--", ":", "-."), "grid_style": ("-", "--", ":", "-."),
-    "legend_location": ("best", "upper right", "upper left", "lower right", "lower left",
-                        "upper center", "lower center"),
+    "line_style": PLOT_LINE_STYLES, "grid_style": PLOT_LINE_STYLES,
+    "legend_location": PLOT_LEGEND_LOCATIONS,
 }
 STANDARD_PLOT_ACTION = "Standardize plots…"
 
@@ -5491,7 +5493,7 @@ def launch_gui(db_path=None):
                     reference_prescription=next(
                         (
                             values
-                            for row, values in zip(rows, saved_rows)
+                            for row, values in zip(rows, saved_rows, strict=True)
                             if row["id"] == reference_choice.get()
                         ),
                         None,
@@ -5880,7 +5882,7 @@ def main():
     )
     if i in (0, len(result["q"]) - 1):
         print("WARNING: optimum is on grid boundary.")
-    for prescription, eq in zip(result["schedules"], result["eqd2"][i]):
+    for prescription, eq in zip(result["schedules"], result["eqd2"][i], strict=True):
         name, total, fx = prescription.schedule_key
         print(f"{name:32} {total:g} Gy/{fx} fx  -> {eq:.3f} Gy EQD2")
     print("Saved results to", a.out)
