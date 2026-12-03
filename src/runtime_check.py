@@ -1479,9 +1479,9 @@ def check_gui(app, db_path, result):
                 expected = app.build_analysis(
                     app.analyze_selected(
                         [dict(saved, alpha_beta=2.0, prescriptions=saved["prescriptions"][1:])],
-                        -50,
-                        50,
-                        0.05,
+                        app.DEFAULT_Q_START,
+                        app.DEFAULT_Q_END,
+                        float(step_entry.get()),
                     )["sets"][0]
                 )["reference"]
                 assert abs(float(reference_entry.get()) - expected) < 1e-8
