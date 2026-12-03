@@ -553,6 +553,56 @@ def check_prescription_plot_labels(app, detail):
     assert len([t for t in fig.axes[0].texts if t.get_gid() == "prescription-label"]) == len(expected)
 
 
+def check_plot_presentation(app, detail):
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    full = detail["source_result"]
+    boundary = app.analyze(1.5, 0, 1, 0.05, full["schedules"])
+    curves = [{"name": "Full set", "result": full}, {"name": "Boundary case", "result": boundary}]
+    fig = Figure(figsize=(6, 4))
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
+    app.draw_range_plot(ax, {
+        "sets": curves, "method": "sse", "plot_settings": {"bold_title": True},
+    })
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    legend = ax.get_legend()
+    entries = [text.get_text() for text in legend.get_texts()]
+    labels = [text for text in ax.texts if text.get_gid() == "dq-label"]
+    assert len(entries) == 4 and len(labels) == len(curves)
+    assert ax.title.get_fontweight() == "bold" and ax.xaxis.label.get_fontweight() == "normal"
+    bounds = ax.get_window_extent(renderer)
+    legend_bounds = legend.get_window_extent(renderer)
+    for index, (curve, label) in enumerate(zip(curves, labels)):
+        result = curve["result"]
+        minimum = result["idx"]
+        assert entries[2 * index].startswith(curve["name"])
+        assert sum(curve["name"] in entry for entry in entries) == 1
+        assert "SSE min" in entries[2 * index + 1] and "SD bounds" in entries[2 * index + 1]
+        assert label.xy == (result["q"][minimum], result["sse"][minimum])
+        box = label.get_bbox_patch().get_window_extent(renderer)
+        assert bounds.contains(box.x0, box.y0) and bounds.contains(box.x1, box.y1)
+        assert not box.overlaps(legend_bounds)
+
+    for kind, data, draw, display in (
+        ("dispersion", detail, app.draw_dispersion_plot, dict(show_lq=True, show_ci=True)),
+        ("clinical", detail["clinical"], app.draw_clinical_plot,
+         dict(show_beta=True, show_interval=False, show_summary=False)),
+    ):
+        defaults = app.plot_output_defaults(kind, data, dict(display, show_labels=True))
+        style = app._plot_output_style(dict(defaults, bold_title=False, bold_axis_labels=True), defaults)
+        draw(fig, data, style=style, **display)
+        ax = fig.axes[0]
+        assert fig.texts[0].get_fontweight() == "normal"
+        assert ax.xaxis.label.get_fontweight() == ax.yaxis.label.get_fontweight() == "bold"
+        if kind == "dispersion":
+            assert "subtitle" not in defaults and not ax.get_title()
+            stats = next(text.get_text() for text in ax.texts if text.get_text().startswith("RD statistics"))
+            assert r"$\alpha/\beta$" in stats and r"$D_q$" in stats
+
+
 def check_clinical_evaluation(app, folder):
     from dataclasses import replace
     from unittest.mock import patch
@@ -1637,6 +1687,8 @@ def run_checks(report_path, include_gui=True):
             details = app.build_analysis({"name": "Prostate", "result": result})
             check_prescription_plot_labels(app, details)
             passed("Prescription point labels stay inside dispersion and clinical plots")
+            check_plot_presentation(app, details)
+            passed("Plot typography, legend statistics, and in-plot Dq labels")
             robustness = app.run_robustness(details)
             assert len(robustness["leave_one_out"]) == len(prostate["prescriptions"])
             for extension in app.IMAGE_FORMATS.values():

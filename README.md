@@ -118,6 +118,8 @@ In either window, display a plot and choose **File → Save plot…** (**Ctrl+S*
 
 The first tab, **Type & resolution**, sets the output format, resolution, and dimensions. The other tabs control the title and axes, typography, and appearance. Saving opens the file chooser after you confirm these settings. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
 
+In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists each curve’s statistics below its name in the legend and labels Dq beside the corresponding minimum. The dispersion plot shows α/β and Dq in the RD statistics.
+
 **File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
 [Online manual](https://joliverapps.github.io/RD_Dq_Optimizer/)
