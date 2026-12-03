@@ -102,6 +102,8 @@ The LQ comparison uses the signed α/β of the fitted branch, or the entered pos
 
 Open **Clinical evaluation → Analysis** for the number of observations, means, ranges, and the linear trend with R² when defined. Open **Clinical evaluation → Plot** to see one point for each checked prescription with a recorded outcome, with its fitted RD EQD2 on the horizontal axis and observed local control on the vertical axis. All checked prescriptions contribute to the Dq calibration through their doses and fraction counts. Each recorded outcome carries equal weight in the clinical analysis.
 
+The plot leaves room for the legend inside the axes, below the lowest observed local control.
+
 When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points. The summary reports RD enclosing area as a percentage of LQ enclosing area where the ratio is defined, using the same observed prescriptions on both scales. [Cluster rule and area calculation](MATHEMATICS.md#enclosing-rectangles-and-clusters)
 
 The prostate set has six recorded local-control outcomes. Their mean RD EQD2 is 75.79 Gy, mean local control is 96.28%, and the linear fit has R² = 0.013. The shaded group contains 79.2 Gy in 44 fractions, 70 Gy in 28 fractions, 40 Gy in five fractions, and 38 Gy in four fractions.

@@ -535,6 +535,12 @@ def check_prescription_plot_labels(app, detail):
                 assert {label.get_text() for label in labels} == expected
             else:
                 assert len(labels) == len(clinical["observations"])
+                legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
+                assert bounds.contains(legend.x0, legend.y0)
+                assert bounds.contains(legend.x1, legend.y1)
+                lowest_marker = min(ax.transData.transform(clinical["points"])[:, 1])
+                assert legend.y1 + 4 * fig.dpi / 72 < lowest_marker
+                assert min(ax.get_yticks()) >= 0
             for label in labels:
                 box = label.get_bbox_patch().get_window_extent(fig.canvas.get_renderer())
                 assert bounds.contains(box.x0, box.y0) and bounds.contains(box.x1, box.y1), (
@@ -596,6 +602,21 @@ def check_plot_presentation(app, detail):
         if kind == "dispersion":
             stats = next(text.get_text() for text in ax.texts if text.get_text().startswith("RD statistics"))
             assert r"$\alpha/\beta$" in stats and r"$D_q$" in stats
+        else:
+            # A compact export can show the full beta interval, summary, and a large legend font.
+            fig.set_size_inches(3, 2.5)
+            display = dict(show_beta=True, show_interval=True, show_summary=True, show_labels=False)
+            draw(fig, data, style=dict(style, legend_font=25), **display)
+            fig.canvas.draw()
+            ax = fig.axes[0]
+            bounds = ax.get_window_extent()
+            legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
+            assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
+            assert legend.y1 < min(ax.transData.transform(data["points"])[:, 1])
+            lower_with_legend = ax.get_ylim()[0]
+            draw(fig, data, style=dict(style, show_legend=False), **display)
+            assert fig.axes[0].get_legend() is None
+            assert fig.axes[0].get_ylim()[0] > lower_with_legend
 
 
 def check_dispersion_overlays(app, detail):
@@ -1832,7 +1853,7 @@ def run_checks(report_path, include_gui=True):
                 app.export_image(result, folder / ("profile" + extension), ppi=72)
             details = app.build_analysis({"name": "Prostate", "result": result})
             check_prescription_plot_labels(app, details)
-            passed("Prescription point labels stay inside dispersion and clinical plots")
+            passed("Prescription labels and clinical legend stay inside the plot without covering points")
             check_plot_presentation(app, details)
             passed("Plot typography and Dq in the legend statistics")
             check_dispersion_overlays(app, details)

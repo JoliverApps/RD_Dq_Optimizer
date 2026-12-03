@@ -2957,13 +2957,49 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     return ax
 
 
+def _place_clinical_legend(ax, data_floor, fontsize):
+    """Fit the legend inside the axes below the plotted values."""
+    from matplotlib.backends.backend_agg import RendererAgg
+
+    fig = ax.figure
+    renderer = RendererAgg(max(1, int(fig.bbox.width)), max(1, int(fig.bbox.height)), fig.dpi)
+    bounds = ax.get_window_extent(renderer)
+
+    def make_legend(columns, size):
+        return ax.legend(loc="lower center", ncol=columns, fontsize=size,
+                         facecolor="white", framealpha=1, edgecolor="#dce4e8")
+
+    # Keep the requested font if either layout fits. On small axes, use the layout
+    # that can retain the largest font while leaving room for the data.
+    layouts = []
+    for columns in (2, 1):
+        legend = make_legend(columns, fontsize)
+        box = legend.get_window_extent(renderer)
+        ratio = min(1, 0.94 * bounds.width / box.width,
+                    0.48 * bounds.height / (box.y1 - bounds.y0))
+        if ratio == 1:
+            break
+        layouts.append((ratio, columns))
+    else:
+        ratio, columns = max(layouts)
+        legend = make_legend(columns, fontsize * ratio)
+        box = legend.get_window_extent(renderer)
+
+    gap = min(renderer.points_to_pixels(8), 0.12 * bounds.height)
+    fraction = (box.y1 + gap - bounds.y0) / bounds.height
+    low, high = ax.get_ylim()
+    if data_floor < high and fraction < 1:
+        legend_floor = data_floor - (high - data_floor) * fraction / (1 - fraction)
+        ax.set_ylim(min(low, legend_floor), high)
+
+
 def draw_clinical_plot(
     fig, clinical, show_beta=False, show_interval=False, show_labels=True, show_summary=True,
     style=None, *, show_mean=True
 ):
     """Plot observations, descriptive statistics, and the bounded beta trend."""
     from matplotlib.patches import Rectangle
-    from matplotlib.ticker import MaxNLocator, PercentFormatter
+    from matplotlib.ticker import FixedLocator, MaxNLocator, PercentFormatter
 
     fig.clear()
     fig.set_facecolor("white")
@@ -2972,9 +3008,9 @@ def draw_clinical_plot(
                  ha="center", va="center", wrap=True)
         return
 
-    height_px = fig.get_figheight() * fig.dpi
-    bottom = 0.20 if show_summary else min(0.32, 100 / max(1, height_px))
-    top = 0.88 if show_summary else 1 - min(0.28, 72 / max(1, height_px))
+    height_pt = max(1, fig.get_figheight() * 72)
+    bottom = 0.20 if show_summary else min(0.28, 42 / height_pt)
+    top = 0.88 if show_summary else 1 - min(0.28, 52 / height_pt)
     ax = fig.add_axes([0.14, bottom, 0.53 if show_summary else 0.81, top - bottom])
     eqd2, control = clinical["points"].T
     low, high = clinical["minimum"], clinical["maximum"]
@@ -3019,9 +3055,6 @@ def draw_clinical_plot(
     ax.yaxis.set_major_formatter(PercentFormatter(xmax=100))
     ax.set_axisbelow(True)
     ax.grid(color="#dce4e8", linestyle=":")
-    legend_y = -0.16 if show_summary else -52 / max(1, (top - bottom) * height_px)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, legend_y), ncol=2,
-              fontsize=8.5, frameon=False)
     fig.suptitle("Local tumor control versus RD EQD2", fontsize=16, fontweight="bold", y=0.975)
     if show_summary:
         stats = clinical_basic_summary(clinical)
@@ -3029,6 +3062,13 @@ def draw_clinical_plot(
         fig.text(0.70, 0.82, "\n\n".join(f"{key}\n{value}" for key, value in stats),
                  fontsize=8.5, va="top", linespacing=1.05)
     _apply_analysis_plot_style(fig, ax, style)
+    if style is None or style["show_legend"]:
+        _place_clinical_legend(ax, low_y, 8.5 if style is None else style["legend_font"])
+    y_min, y_max = ax.get_ylim()
+    if y_min < 0 <= y_max:
+        # The legend can require space below 0%, but control ticks stay physical.
+        ticks = MaxNLocator(nbins=7).tick_values(0, y_max)
+        ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
     if show_labels:
         _label_plot_points(ax, [(f"{row['D_Gy']:g}/{row['n']}", x, y, "#16384b")
                                   for row, x, y in zip(clinical["observations"], eqd2, control)])
