@@ -2763,8 +2763,19 @@ def _label_plot_points(ax, points):
         placed.append((label, anchor))
 
 
+DISPERSION_OVERLAYS = {
+    "show_rd_trend": "Show RD linear trend",
+    "show_lq_trend": "Show LQ linear trend",
+    "show_reference": "Show reference line",
+    "show_rd_mean": "Show RD mean line",
+    "show_lq_mean": "Show LQ mean line",
+    "show_sd_band": "Show RD standard deviation band",
+}
+
+
 def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, reference=None,
-                         show_summary=True, style=None):
+                         show_summary=True, style=None, *, show_rd_trend=True, show_lq_trend=True,
+                         show_reference=True, show_rd_mean=True, show_lq_mean=True, show_sd_band=True):
     """Plot prescription EQD2 values and fitted trends against dose per fraction."""
     from matplotlib.ticker import MaxNLocator, MultipleLocator
 
@@ -2779,21 +2790,21 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     stats = a["models"]["RD"]
     blue = "#1f77b4"
     orange = "#d95f02"
-    # Use an opaque pastel SD band for consistent EPS and raster appearance.
-    ax.axhspan(
-        stats["mean"] - stats["SD"],
-        stats["mean"] + stats["SD"],
-        color="#e0ecf5",
-        label=r"RD mean $\pm$ SD",
-        zorder=0,
-    )
-    ax.axhline(stats["mean"], color=blue, lw=2, label=f"RD mean = {stats['mean']:.2f} Gy")
+    if show_sd_band:
+        # The opaque band renders consistently in EPS and raster formats.
+        ax.axhspan(
+            stats["mean"] - stats["SD"], stats["mean"] + stats["SD"],
+            color="#e0ecf5", label=r"RD mean $\pm$ SD", zorder=0,
+        )
+    if show_rd_mean:
+        ax.axhline(stats["mean"], color=blue, lw=2, label=f"RD mean = {stats['mean']:.2f} Gy")
+    reference = reference if show_reference else None
     if reference is not None:
         ax.axhline(
             reference, color="gold", ls="--", lw=1.8, label=f"Reference = {reference:.2f} Gy"
         )
     line = np.linspace(float(d.min()), float(d.max()), 200)
-    if stats["slope"] is not None:
+    if show_rd_trend and stats["slope"] is not None:
         ax.plot(
             line, stats["intercept"] + stats["slope"] * line, "k:", lw=1.8, label="RD linear trend"
         )
@@ -2802,8 +2813,9 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     )
     if show_lq:
         ls = a["models"]["LQ"]
-        ax.axhline(ls["mean"], color=orange, ls="-.", lw=2, label=f"LQ mean = {ls['mean']:.2f} Gy")
-        if ls["slope"] is not None:
+        if show_lq_mean:
+            ax.axhline(ls["mean"], color=orange, ls="-.", lw=2, label=f"LQ mean = {ls['mean']:.2f} Gy")
+        if show_lq_trend and ls["slope"] is not None:
             ax.plot(
                 line,
                 ls["intercept"] + ls["slope"] * line,
@@ -2825,7 +2837,9 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         )
     ax.set_xlim(float(d.min()) - 0.20, float(d.max()) + 0.25)
     visible = np.concatenate([rd, lq]) if show_lq else rd
-    high = max(float(visible.max()), stats["mean"] + stats["SD"], reference or 0)
+    high = max(float(visible.max()), reference or 0)
+    if show_sd_band:
+        high = max(high, stats["mean"] + stats["SD"])
     # Use a minimum upper limit of 140 Gy and expand for larger values.
     upper = max(140.0, 20.0 * math.ceil(high * 1.08 / 20.0))
     lower = min(0.0, 20.0 * math.floor(float(visible.min()) * 1.08 / 20.0))
@@ -2877,7 +2891,9 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 2.0},
     )
     equations = []
-    for model in ("RD", "LQ") if show_lq else ("RD",):
+    for model, enabled in (("RD", show_rd_trend), ("LQ", show_lq and show_lq_trend)):
+        if not enabled:
+            continue
         s = a["models"][model]
         if s["slope"] is None:
             equations.append(f"{model}: trend undefined (identical fraction doses)")
@@ -2886,18 +2902,19 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
             equations.append(
                 rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}} = {s['intercept']:.4f} {sign} {abs(s['slope']):.4f}\,d$"
             )
-    ax.text(
-        0.65,
-        equations_y,
-        "\n".join(equations),
-        transform=ax.transAxes,
-        ha="center",
-        va="top",
-        fontsize=10,
-        linespacing=1.4,
-        color="black",
-        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 4.0},
-    )
+    if equations:
+        ax.text(
+            0.65,
+            equations_y,
+            "\n".join(equations),
+            transform=ax.transAxes,
+            ha="center",
+            va="top",
+            fontsize=10,
+            linespacing=1.4,
+            color="black",
+            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 4.0},
+        )
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles))
     order = [
@@ -3131,6 +3148,7 @@ def plot_output_defaults(kind, data, display):
                 title_font=18, axis_font=13, tick_font=10, legend_font=10, summary_font=10,
                 show_lq=display["show_lq"], show_ci=display["show_ci"], show_summary=True,
             )
+            style.update(dict.fromkeys(DISPERSION_OVERLAYS, True))
         else:
             style.update(title="Local tumor control versus RD EQD2",
                          bold_title=True, bold_axis_labels=False,
@@ -3186,6 +3204,8 @@ def _render_plot_output(kind, data, display, settings, filename):
     for key in ("show_lq", "show_ci", "show_beta", "show_interval", "show_labels", "show_summary"):
         if key in settings:
             options[key] = settings[key]
+    if kind == "dispersion":
+        options.update({key: settings[key] for key in DISPERSION_OVERLAYS if key in settings})
     _export_analysis_plot(data, filename, ppi, draw, PLOT_DIMENSIONS[kind],
                           style=settings, **options)
 
@@ -3265,6 +3285,7 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
         "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
                        ("show_summary", "Show statistics"), ("show_labels", "Label prescriptions"),
                        ("show_lq", "Show LQ"), ("show_ci", "Show 95% CI of the mean"),
+                       *DISPERSION_OVERLAYS.items(),
                        ("show_beta", "Show beta distribution mean"), ("show_interval", "Show central 95% beta distribution interval"),
                        ("show_bounds", "Show profile bounds"), ("show_minimum", "Show minimum markers"),
                        ("curve_color", "First curve color"), ("bounds_color", "Bounds color (optional)"),

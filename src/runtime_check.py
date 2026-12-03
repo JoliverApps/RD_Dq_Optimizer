@@ -598,6 +598,30 @@ def check_plot_presentation(app, detail):
             assert r"$\alpha/\beta$" in stats and r"$D_q$" in stats
 
 
+def check_dispersion_overlays(app, detail):
+    from matplotlib.figure import Figure
+
+    expected = {
+        "show_rd_trend": "RD linear trend",
+        "show_lq_trend": "LQ linear trend",
+        "show_reference": "Reference = 350.00 Gy",
+        "show_rd_mean": f"RD mean = {detail['models']['RD']['mean']:.2f} Gy",
+        "show_lq_mean": f"LQ mean = {detail['models']['LQ']['mean']:.2f} Gy",
+        "show_sd_band": r"RD mean $\pm$ SD",
+    }
+    fig = Figure()
+    for option, removed in expected.items():
+        ax = app.draw_dispersion_plot(fig, detail, reference=350, show_labels=False, **{option: False})
+        legend = {text.get_text() for text in ax.get_legend().get_texts()}
+        assert legend == (set(expected.values()) - {removed}) | {"RD schedule EQD2", "LQ schedule EQD2"}
+        assert (ax.get_ylim()[1] >= 350) == (option != "show_reference")
+        for model in ("RD", "LQ"):
+            equation = rf"\mathrm{{{model}}}"
+            assert any(equation in text.get_text() for text in ax.texts) == (
+                option != f"show_{model.lower()}_trend"
+            )
+
+
 def check_complete_report(app, folder):
     from docx import Document
 
@@ -1474,6 +1498,46 @@ def check_gui(app, db_path, result):
                     assert not printer.called
                     button("Print plot…", dialog("Print plot — Clinical evaluation")).invoke()
                     assert printer.call_count == 1
+
+                dispersion_tab = next(page for page in analysis_tabs.tabs()
+                                      if analysis_tabs.tab(page, "text") == "EQD2 dispersion")
+                analysis_tabs.select(dispersion_tab)
+                root.update()
+                button("Save plot…", analysis).invoke()
+                output = dialog("Save plot — EQD2 dispersion")
+
+                def overlay_controls(dialog_window):
+                    return [w for w in children(dialog_window) if isinstance(w, ttk.Checkbutton)
+                            and w.cget("text") in app.DISPERSION_OVERLAYS.values()]
+
+                controls = overlay_controls(output)
+                assert len(controls) == 6 and all(w.instate(["selected"]) for w in controls)
+                for control in controls:
+                    control.invoke()
+                dispersion_path = Path(db_path).with_name("dispersion-no-lines.pdf")
+                filedialog.asksaveasfilename = lambda **_kwargs: str(dispersion_path)
+                draw_dispersion = app.draw_dispersion_plot
+                rendered = []
+
+                def verify_dispersion(fig, detail, **options):
+                    ax = draw_dispersion(fig, detail, **options)
+                    if options.get("style") is not None:
+                        assert not ax.lines and not ax.patches and len(ax.collections) == 2
+                        rendered.append(True)
+                    return ax
+
+                with patch.object(app, "draw_dispersion_plot", side_effect=verify_dispersion):
+                    button("Preview…", output).invoke()
+                    button("Save plot…", dialog("Plot preview — EQD2 dispersion")).invoke()
+                assert len(rendered) == 2 and dispersion_path.read_bytes().startswith(b"%PDF")
+                button("Save plot…", analysis).invoke()
+                output = dialog("Save plot — EQD2 dispersion")
+                assert all(w.instate(["!selected"]) for w in overlay_controls(output))
+                button("Factory defaults", output).invoke()
+                assert all(w.instate(["selected"]) for w in overlay_controls(output))
+                button("Cancel", output).invoke()
+
+                analysis_tabs.select(clinical_tab)
                 clinical_subtabs.select(clinical_subtabs.tabs()[0])
                 root.update()
                 assert menu_state("Save plot…", analysis) == "disabled"
@@ -1771,6 +1835,8 @@ def run_checks(report_path, include_gui=True):
             passed("Prescription point labels stay inside dispersion and clinical plots")
             check_plot_presentation(app, details)
             passed("Plot typography and Dq in the legend statistics")
+            check_dispersion_overlays(app, details)
+            passed("Independent dispersion lines, band, legend, and trend equations")
             check_complete_report(app, folder)
             passed("Complete Word, PDF, and LaTeX reports with calculated robustness")
             robustness = app.run_robustness(details)

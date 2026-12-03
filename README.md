@@ -122,6 +122,8 @@ The first tab, **Type & resolution**, sets the output format, resolution, and di
 
 In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot shows α/β and Dq in the RD statistics.
 
+For the dispersion plot, **Appearance** lets you hide the RD and LQ trend lines, the reference line, the two mean lines, and the RD standard deviation band individually.
+
 **File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
 Choose **File → Complete report…** or the **Complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 with the mean, linear fit, and shaded cluster where available. Word and PDF embed the figures. LaTeX creates a subfolder containing `results.tex` and its vector PDF figures.
