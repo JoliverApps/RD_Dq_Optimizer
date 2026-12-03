@@ -4342,8 +4342,12 @@ def launch_gui(db_path=None):
             )
         tree.selection_set([row for row in selected if tree.exists(row)])
         tree.yview_moveto(visible)
+        count = len(selections.selected_rows(full))
+        total = len(full["prescriptions"])
+        view["optimize_all"].set(count == total)
+        view["optimize_all_button"].state(["alternate" if 0 < count < total else "!alternate"])
         view["summary"].set(
-            f"{len(selections.selected_rows(full))} of {len(full['prescriptions'])} prescriptions selected · "
+            f"{count} of {total} prescriptions selected · "
             f"{sum(p.local_control_pct is not None for p in full['prescriptions'])} observed outcomes"
         )
         refresh_set_label(key)
@@ -4421,14 +4425,16 @@ def launch_gui(db_path=None):
         ttk.Button(ab_bar, text="Save α/β", width=14, command=lambda: save_main_alpha_beta(key)).pack(
             side="left", padx=(6, 14)
         )
-        ttk.Button(
-            ab_bar, text="Select all", width=14, command=lambda: select_prescriptions(True, key)
-        ).pack(side="left", padx=3)
-        ttk.Button(
-            ab_bar, text="Clear all", width=14, command=lambda: select_prescriptions(False, key)
-        ).pack(side="left", padx=3)
+        selection_bar = ttk.Frame(frame)
+        selection_bar.pack(fill="x", pady=(0, 5))
+        optimize_all = tk.BooleanVar(frame)
+        optimize_all_button = ttk.Checkbutton(
+            selection_bar, text="Optimize all prescriptions", variable=optimize_all,
+            command=lambda: select_prescriptions(optimize_all.get(), key),
+        )
+        optimize_all_button.pack(side="left", padx=(0, 12))
         summary = tk.StringVar()
-        ttk.Label(frame, textvariable=summary).pack(anchor="w", pady=(0, 5))
+        ttk.Label(selection_bar, textvariable=summary).pack(side="left")
         details_area = ttk.Frame(frame)
         details_area.pack(fill="both", expand=True)
         tree = ttk.Treeview(
@@ -4467,7 +4473,10 @@ def launch_gui(db_path=None):
         _bind_vertical_scroll(details_area, tree)
         tree.bind("<Button-1>", lambda event: prescription_click(event, key))
         tree.bind("<space>", lambda event: prescription_space(event, key))
-        tab_views[key] = {"frame": frame, "ab": ab, "summary": summary, "tree": tree}
+        tab_views[key] = {
+            "frame": frame, "ab": ab, "summary": summary, "tree": tree,
+            "optimize_all": optimize_all, "optimize_all_button": optimize_all_button,
+        }
         ab.trace_add("write", lambda *_args: alpha_beta_changed(key))
         prescription_tabs.add(frame, text=dataset_cache[key]["name"])
         refresh_prescriptions(key)

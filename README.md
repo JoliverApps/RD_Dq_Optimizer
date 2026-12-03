@@ -34,7 +34,7 @@ python rd_eqd2_optimizer.py
 ## Run an optimization
 
 1. Check a set in the **Prescription sets** sidebar. First launch selects **Prostate — 10 prescriptions**, with α/β = 1.5 Gy. Use **New set**, **Edit set**, or **Import…** to work with your own prescriptions.
-2. In **Prescriptions**, open the tab for the set and check **Optimize** for at least two rows. The set checkboxes in the sidebar control which sets are fitted. The row checkboxes control which prescriptions enter each fit.
+2. In **Prescriptions**, open the tab for the set and check **Optimize** for at least two rows. Use **Optimize all prescriptions** above the list to check or clear all rows in that set. The set checkboxes in the sidebar control which sets are fitted.
 3. Enter a positive **α/β (Gy)** for each selected set. **Save α/β** stores the value for later sessions.
 4. In **Optimization settings**, enter the q interval and step, choose the minimization criterion, and set the near-optimal tolerance.
 5. Click **Run optimization**. The app fits each checked set independently and opens **Results**.
