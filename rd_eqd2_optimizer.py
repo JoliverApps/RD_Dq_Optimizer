@@ -1439,26 +1439,30 @@ def read_prescriptions_set_csv(path):
 
 
 def export_prescriptions_set(record, filename):
-    """Export a configured set as CSV, including its alpha/beta, for re-import."""
+    """Export a configured prescription set as CSV, Excel, or JSON."""
     name = str(record["name"]).strip()
     if not name:
         raise ValueError("Prescriptions set name is required.")
     ab = validated_alpha_beta(record["alpha_beta"])
     rows = validate_schedules(record["prescriptions"])
     path = Path(filename)
-    with path.open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(
-            [
-                "name", "total_gy", "fractions", "prescriptions_set", "alpha_beta", "is_reference",
-                "local_control_pct",
-            ]
-        )
-        reference = record.get("reference_prescription")
-        reference_key = Prescription.from_value(reference).schedule_key if reference is not None else None
-        for p in rows:
-            writer.writerow([p.name, p.total_gy, p.fractions, name, ab,
-                             int(p.schedule_key == reference_key), p.local_control_pct])
+    reference = record.get("reference_prescription")
+    reference_key = Prescription.from_value(reference).schedule_key if reference is not None else None
+    table = [
+        dict(name=p.name, total_gy=p.total_gy, fractions=p.fractions, prescriptions_set=name,
+             alpha_beta=ab, is_reference=int(p.schedule_key == reference_key),
+             local_control_pct=p.local_control_pct)
+        for p in rows
+    ]
+    if path.suffix.lower() == ".xlsx":
+        write_excel_tables(path, {"prescriptions": table})
+    elif path.suffix.lower() == ".json":
+        path.write_text(json.dumps(table, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        with path.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(table[0]))
+            writer.writeheader()
+            writer.writerows(table)
     return path
 
 
@@ -1631,7 +1635,7 @@ def draw_range_plot(ax, result):
             ax.grid(True, alpha=settings["grid_alpha"], linestyle=settings["grid_style"])
         if settings["show_legend"]:
             ax.legend(
-                loc="upper left",
+                loc=settings["legend_location"],
                 fontsize=settings["legend_font"],
                 prop={"family": settings["font_family"], "size": settings["legend_font"]},
             )
@@ -2254,7 +2258,34 @@ def _analysis_value(value, digits=6):
     return f"{value:.{digits}g}" if isinstance(value, (float, np.floating)) else str(value)
 
 
-def export_analysis_tables(a, folder, format="csv"):
+def write_excel_tables(path, tables):
+    """Write each data table to its own worksheet."""
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+
+    workbook = Workbook(write_only=True)
+    for label, rows in tables.items():
+        if not rows:
+            continue
+        sheet = workbook.create_sheet(label)
+        sheet.freeze_panes = "A2"
+        columns = list(rows[0])
+        sheet.append(columns)
+        for row in rows:
+            cells = []
+            for key in columns:
+                value = row[key]
+                if isinstance(value, str):
+                    cell = WriteOnlyCell(sheet, value=value)
+                    cell.data_type = "s"
+                    cells.append(cell)
+                else:
+                    cells.append(value)
+            sheet.append(cells)
+    workbook.save(path)
+
+
+def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
     """Export one analyzed set; full-precision CSV/TSV/JSON or LaTeX tables."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -2276,8 +2307,22 @@ def export_analysis_tables(a, folder, format="csv"):
         tables["robustness_summary"] = [
             {"metric": k, "value": v} for k, v in robust_summary.items()
         ]
+    if include_grid:
+        result = a["source_result"]
+        tables["optimization_grid"] = [
+            {"q_Gy": float(q), "mean_EQD2_Gy": float(result["mean"][i]),
+             "sample_SD_Gy": float(result["sample_sd"][i]), "SSE_Gy2": float(result["sse"][i]),
+             "range_Gy": float(result["spread"][i]),
+             **{p.name + " EQD2 (Gy)": float(value)
+                for p, value in zip(result["schedules"], result["eqd2"][i])}}
+            for i, q in enumerate(result["q"])
+        ]
     written = []
-    if format in ("csv", "tsv"):
+    if format == "xlsx":
+        path = folder / f"{stem}_analysis.xlsx"
+        write_excel_tables(path, tables)
+        written.append(path)
+    elif format in ("csv", "tsv"):
         for label, rows in tables.items():
             if not rows:
                 continue
@@ -2345,7 +2390,7 @@ def export_analysis_tables(a, folder, format="csv"):
         path.write_text("\n".join(lines), encoding="utf-8")
         written.append(path)
     else:
-        raise ValueError("Choose CSV, TSV, LaTeX, or JSON.")
+        raise ValueError("Choose CSV, Excel, TSV, LaTeX, or JSON.")
     return written
 
 
@@ -2406,7 +2451,12 @@ def _label_prescriptions(ax, points):
         placed.append((label, anchor))
 
 
-def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, reference=None):
+def dispersion_subtitle(data):
+    return data["name"] + rf" ($\alpha/\beta={data['alpha_beta']:g}$ Gy, $D_q={data['D_q']:.4f}$ Gy)"
+
+
+def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, reference=None,
+                         show_summary=True, style=None):
     """Plot prescription EQD2 values and fitted trends against dose per fraction."""
     from matplotlib.ticker import MaxNLocator, MultipleLocator
 
@@ -2491,8 +2541,9 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         fontweight="bold",
         y=0.98,
     )
-    panel = a["name"] + rf" ($\alpha/\beta={a['alpha_beta']:g}$ Gy, $D_q={a['D_q']:.4f}$ Gy)"
-    title = ax.set_title(panel, fontsize=12, pad=12)
+    panel = dispersion_subtitle(a)
+    title = ax.set_title(style["subtitle"] if style else panel,
+                         fontsize=style["subtitle_font"] if style else 12, pad=12)
     # Keep long set names on one line without colliding with the main title.
     from matplotlib.backends.backend_agg import RendererAgg
 
@@ -2577,6 +2628,10 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         framealpha=0.9,
         edgecolor="#cccccc",
     )
+    if not show_summary:
+        for text in ax.texts:
+            text.set_visible(False)
+    _apply_analysis_plot_style(fig, ax, style)
     if show_labels:
         points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue) for p, x, y in zip(rows, d, rd)]
         if show_lq:
@@ -2586,7 +2641,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
 
 
 def draw_clinical_plot(
-    fig, clinical, show_beta=True, show_interval=False, show_labels=True, show_summary=True
+    fig, clinical, show_beta=True, show_interval=False, show_labels=True, show_summary=True, style=None
 ):
     """Plot observations, descriptive statistics, and the bounded beta trend."""
     from matplotlib.patches import Rectangle
@@ -2647,18 +2702,47 @@ def draw_clinical_plot(
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, legend_y), ncol=2,
               fontsize=8.5, frameon=False)
     fig.suptitle("Local tumor control versus RD EQD2", fontsize=16, fontweight="bold", y=0.975)
-    ax.set_title(clinical["name"], fontsize=10, pad=9, wrap=True)
+    ax.set_title(style["subtitle"] if style else clinical["name"],
+                 fontsize=style["subtitle_font"] if style else 10, pad=9, wrap=True)
     if show_summary:
         stats = clinical_basic_summary(clinical)
         fig.text(0.70, 0.87, "Basic analysis", fontsize=11, fontweight="bold", va="top")
         fig.text(0.70, 0.82, "\n\n".join(f"{key}\n{value}" for key, value in stats),
                  fontsize=8.5, va="top", linespacing=1.05)
+    _apply_analysis_plot_style(fig, ax, style)
     if show_labels:
         _label_prescriptions(ax, [(f"{row['D_Gy']:g}/{row['n']}", x, y, "#16384b")
                                   for row, x, y in zip(clinical["observations"], eqd2, control)])
 
 
-def _export_analysis_plot(data, filename, ppi, draw, size, **options):
+def _apply_analysis_plot_style(fig, axis, style):
+    if style is None:
+        return
+    title = fig.texts[0]
+    title.set(text=style["title"], fontsize=style["title_font"], visible=style["show_title"])
+    for label, text in ((axis.xaxis.label, style["x_label"]), (axis.yaxis.label, style["y_label"])):
+        label.set(text=text, fontsize=style["axis_font"])
+    axis.tick_params(axis="both", labelsize=style["tick_font"])
+    if any(style[key] != "" for key in ("y_min", "y_max")):
+        low, high = axis.get_ylim()
+        low = low if style["y_min"] == "" else style["y_min"]
+        high = high if style["y_max"] == "" else style["y_max"]
+        if low >= high:
+            raise ValueError("Vertical minimum must be smaller than vertical maximum.")
+        axis.set_ylim(low, high)
+    if not style["show_grid"]:
+        axis.grid(False)
+    legend = axis.get_legend()
+    if legend is not None:
+        legend.set_visible(style["show_legend"])
+        for entry in legend.get_texts():
+            entry.set_fontsize(style["legend_font"])
+    for summary in (*axis.texts, *fig.texts[1:]):
+        if summary.get_fontweight() != "bold":
+            summary.set_fontsize(style["summary_font"])
+
+
+def _export_analysis_plot(data, filename, ppi, draw, size, style=None, **options):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -2666,9 +2750,13 @@ def _export_analysis_plot(data, filename, ppi, draw, size, **options):
     path = Path(filename)
     if path.suffix.lower() not in IMAGE_EXTENSIONS:
         raise ValueError("Image format must be PDF, JPG, PNG, EPS, or SVG.")
+    from matplotlib import rc_context
+
+    size = (style["width_in"], style["height_in"]) if style else size
     fig = Figure(figsize=size, dpi=100)
     FigureCanvasAgg(fig)
-    draw(fig, data, **options)
+    with rc_context({"font.family": style["font_family"]} if style else {}):
+        draw(fig, data, style=style, **options)
     if path.suffix.lower() == ".eps":
         for axis in fig.axes:
             for line in axis.get_xgridlines() + axis.get_ygridlines():
@@ -2683,7 +2771,8 @@ def _export_analysis_plot(data, filename, ppi, draw, size, **options):
             if axis.get_legend() is not None:
                 axis.get_legend().get_frame().set_alpha(1)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=int(ppi), facecolor="white", bbox_inches="tight", pad_inches=0.08)
+    fig.savefig(path, dpi=int(ppi), facecolor="white",
+                bbox_inches="tight" if style is None or style["tight_crop"] else None, pad_inches=0.08)
     fig.clear()
 
 
@@ -2696,16 +2785,454 @@ def export_clinical_plot(clinical, filename, ppi=300, **options):
     _export_analysis_plot(clinical, filename, ppi, draw_clinical_plot, (10, 6.4), **options)
 
 
-def open_print_preview(filename):
-    """Open a PDF in the system viewer, where the user chooses the printer."""
-    import subprocess
+PLOT_DIMENSIONS = {"dispersion": (8, 7.2), "clinical": (10, 6.4)}
+PLOT_NAMES = {
+    "profile": "Optimization profile",
+    "dispersion": "EQD2 dispersion",
+    "clinical": "Clinical evaluation",
+}
+PLOT_FONTS = ("DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif", "monospace")
+MANUAL_URL = "https://joliverapps.github.io/RD_Dq_Optimizer/"
+
+
+def open_manual():
+    import webbrowser
+
+    webbrowser.open(MANUAL_URL)
+
+
+def add_manual_menu(menubar):
+    import tkinter as tk
+
+    help_menu = tk.Menu(menubar, tearoff=False)
+    menubar.add_cascade(label="Help", menu=help_menu)
+    help_menu.add_command(label="Manual", command=open_manual)
+
+
+def plot_output_defaults(kind, data, display):
+    if kind == "profile":
+        style = dict(DEFAULT_PLOT_SETTINGS, title=DEFAULT_PLOT_TITLES[data["method"]],
+                     x_label=r"Candidate parameter ($q$) [Gy]", y_label=PLOT_Y_LABELS[data["method"]])
+    else:
+        width, height = PLOT_DIMENSIONS[kind]
+        style = dict(width_in=width, height_in=height, font_family="DejaVu Sans",
+                     show_title=True, show_legend=True, show_grid=True, tight_crop=True,
+                     show_labels=display["show_labels"], y_min="", y_max="")
+        if kind == "dispersion":
+            has_lq = display["show_lq"] and data["models"]["LQ"]["mean"] is not None
+            style.update(
+                title="RD and LQ EQD2 vs dose per fraction" if has_lq else "RD EQD2 vs dose per fraction",
+                subtitle=dispersion_subtitle(data), subtitle_font=12,
+                x_label=r"Dose per fraction, $d$ [Gy]", y_label="EQD2 [Gy]",
+                title_font=18, axis_font=13, tick_font=10, legend_font=10, summary_font=10,
+                show_lq=display["show_lq"], show_ci=display["show_ci"], show_summary=True,
+            )
+        else:
+            style.update(title="Local tumor control versus RD EQD2",
+                         subtitle=data["name"], subtitle_font=10,
+                         x_label="Prescription RD EQD2 (Gy)", y_label="Observed local tumor control",
+                         title_font=16, axis_font=10, tick_font=10, legend_font=8.5, summary_font=8.5,
+                         show_beta=display["show_beta"], show_interval=display["show_interval"],
+                         show_summary=display["show_summary"])
+    return dict(style, format="PDF", ppi=300)
+
+
+def _plot_preferences(path):
+    try:
+        settings = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(settings, dict):
+        return {}
+    if any(key in settings for key in PLOT_NAMES):
+        return {key: value for key, value in settings.items() if isinstance(value, dict)}
+    # Older versions stored a single flat profile configuration.
+    return {"profile": {key: value for key, value in settings.items()
+                        if key in DEFAULT_PLOT_SETTINGS and value != DEFAULT_PLOT_SETTINGS[key]}}
+
+
+def _save_plot_preferences(path, kind, preferences):
+    path = Path(path)
+    settings = _plot_preferences(path)
+    settings[kind] = preferences
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def _plot_output_style(values, defaults):
+    validated = normalized_plot_settings(values)
+    for key in defaults.keys() - validated.keys() - {"format", "ppi"}:
+        validated[key] = values[key]
+    if "subtitle" in defaults:
+        subtitle = str(values["subtitle"]).strip()
+        if len(subtitle) > max(160, len(defaults["subtitle"])):
+            raise ValueError("Subtitle is longer than the default and exceeds 160 characters.")
+        validated["subtitle"] = subtitle
+        validated["subtitle_font"] = normalized_plot_settings(
+            {"title_font": values["subtitle_font"]}
+        )["title_font"]
+    validated["format"] = values["format"]
+    if validated["format"] not in IMAGE_FORMATS:
+        raise ValueError("Select an image format.")
+    validated["ppi"] = _validated_ppi(values["ppi"])
+    return {key: validated[key] for key in defaults}
+
+
+def _render_plot_output(kind, data, display, settings, filename):
+    ppi = settings["ppi"]
+    if kind == "profile":
+        export_image(dict(data, plot_settings=settings), filename, ppi=ppi)
+        return
+    draw = draw_dispersion_plot if kind == "dispersion" else draw_clinical_plot
+    options = dict(display)
+    for key in ("show_lq", "show_ci", "show_beta", "show_interval", "show_labels", "show_summary"):
+        if key in settings:
+            options[key] = settings[key]
+    _export_analysis_plot(data, filename, ppi, draw, PLOT_DIMENSIONS[kind],
+                          style=settings, **options)
+
+
+def plot_output_dialog(parent, kind, data, display, settings_path, printing=False):
+    import tempfile
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    defaults = plot_output_defaults(kind, data, display)
+    saved = _plot_preferences(settings_path).get(kind, {})
+    try:
+        initial = _plot_output_style(dict(defaults, **saved), defaults)
+    except (ValueError, TypeError):
+        initial = defaults
+    dialog = tk.Toplevel(parent)
+    action = "Print plot" if printing else "Save plot"
+    dialog.title(f"{action} — {PLOT_NAMES[kind]}")
+    dialog.geometry("670x530")
+    dialog.minsize(555, 350)
+    dialog.transient(parent)
+    dialog.grab_set()
+    wrapper = ttk.Frame(dialog, padding=12)
+    wrapper.pack(fill="both", expand=True)
+    notebook = ttk.Notebook(wrapper)
+    notebook.pack(fill="both", expand=True)
+    settings_vars = {
+        key: tk.BooleanVar(dialog, value=value) if isinstance(value, bool)
+        else tk.StringVar(dialog, value=value)
+        for key, value in initial.items()
+    }
+
+    def tab(label):
+        page = ttk.Frame(notebook, padding=10)
+        notebook.add(page, text=label)
+        panel, body, canvas = _vertical_scroll_panel(page)
+        panel.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        return body, canvas
+
+    def field(body, row, key, label, choices=()):
+        var = settings_vars[key]
+        if isinstance(var, tk.BooleanVar):
+            ttk.Checkbutton(body, text=label, variable=var).grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=5
+            )
+            return
+        ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=5)
+        if choices:
+            widget = ttk.Combobox(body, textvariable=var, values=choices, state="readonly")
+        else:
+            widget = ttk.Entry(body, textvariable=var)
+        widget.grid(row=row, column=1, sticky="ew", pady=5)
+
+    output, viewport = tab("Type & resolution")
+    if printing:
+        ttk.Label(output, text="Output").grid(row=0, column=0, sticky="w", padx=(0, 12), pady=5)
+        ttk.Label(output, text="System print dialog").grid(row=0, column=1, sticky="w")
+    else:
+        field(output, 0, "format", "File type", tuple(IMAGE_FORMATS))
+    field(output, 1, "ppi", "Resolution (PPI)")
+    field(output, 2, "width_in", "Width (inches)")
+    field(output, 3, "height_in", "Height (inches)")
+    field(output, 4, "tight_crop", "Crop to plot content")
+    _bind_vertical_scroll(viewport, viewport)
+
+    groups = {
+        "Titles & axes": [("title", "Title"), ("subtitle", "Subtitle"), ("x_label", "Horizontal axis label"),
+                          ("y_label", "Vertical axis label"), ("y_min", "Vertical minimum (optional)"),
+                          ("y_max", "Vertical maximum (optional)"), ("show_title", "Show title")],
+        "Typography": [("font_family", "Font family"), ("title_font", "Title font (pt)"),
+                       ("subtitle_font", "Subtitle font (pt)"), ("axis_font", "Axis label font (pt)"),
+                       ("tick_font", "Tick label font (pt)"),
+                       ("legend_font", "Legend font (pt)"), ("summary_font", "Statistics font (pt)"),
+                       ("dq_font", "Dq label font (pt)")],
+        "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
+                       ("show_summary", "Show statistics"), ("show_labels", "Label prescriptions"),
+                       ("show_lq", "Show LQ"), ("show_ci", "Show 95% CI of the mean"),
+                       ("show_beta", "Show beta mean"), ("show_interval", "Show central 95% beta interval"),
+                       ("show_bounds", "Show profile bounds"), ("show_minimum", "Show Dq minima"),
+                       ("curve_color", "First curve color"), ("bounds_color", "Bounds color (optional)"),
+                       ("line_style", "Curve line style"), ("line_width", "Curve width (pt)"),
+                       ("minimum_size", "Minimum marker size"), ("bounds_width", "Bounds line width"),
+                       ("bounds_alpha", "Bounds shading opacity"), ("grid_alpha", "Grid opacity"),
+                       ("grid_style", "Grid line style"), ("legend_location", "Legend position")],
+    }
+    choices = {"font_family": PLOT_FONTS, "line_style": ("-", "--", ":", "-."),
+               "grid_style": ("-", "--", ":", "-."),
+               "legend_location": ("best", "upper right", "upper left", "lower right", "lower left",
+                                   "upper center", "lower center")}
+    for label, fields in groups.items():
+        body, viewport = tab(label)
+        available = [(key, caption) for key, caption in fields if key in settings_vars]
+        for row, (key, caption) in enumerate(available):
+            field(body, row, key, caption, choices.get(key, ()))
+        _bind_vertical_scroll(viewport, viewport)
+
+    def restore_defaults():
+        for key, var in settings_vars.items():
+            var.set(defaults[key])
+
+    def submit():
+        try:
+            settings = _plot_output_style({k: var.get() for k, var in settings_vars.items()}, defaults)
+            if printing:
+                with tempfile.TemporaryDirectory(prefix="rd-plot-print-") as folder:
+                    path = Path(folder) / "plot.png"
+                    _render_plot_output(kind, data, display, settings, path)
+                    open_system_print_dialog(dialog, path, PLOT_NAMES[kind])
+            else:
+                fmt = settings["format"]
+                suffix = IMAGE_FORMATS[fmt]
+                path = filedialog.asksaveasfilename(
+                    parent=dialog, title="Save plot", defaultextension=suffix,
+                    initialfile=PLOT_NAMES[kind].lower().replace(" ", "_") + suffix,
+                    filetypes=[(fmt, "*" + suffix)],
+                )
+                if not path:
+                    return
+                path = Path(path)
+                if path.suffix.casefold() != suffix:
+                    raise ValueError(f"Use a {suffix} filename for {fmt}.")
+                _render_plot_output(kind, data, display, settings, path)
+            if settings_path is not None:
+                preferences = {k: v for k, v in settings.items() if v != defaults[k]}
+                try:
+                    _save_plot_preferences(settings_path, kind, preferences)
+                except OSError as exc:
+                    messagebox.showwarning("Plot settings", str(exc), parent=dialog)
+            dialog.destroy()
+        except Exception as exc:
+            messagebox.showerror(action, str(exc), parent=dialog)
+
+    foot = ttk.Frame(wrapper)
+    foot.pack(fill="x", pady=(12, 0))
+    ttk.Button(foot, text="Factory defaults", command=restore_defaults).pack(side="left")
+    ttk.Button(foot, text="Cancel", command=dialog.destroy).pack(side="right")
+    ttk.Button(foot, text=action + "…", command=submit).pack(side="right", padx=8)
+    add_dialog_menu(dialog, ((action + "…", submit), ("Factory defaults", restore_defaults),
+                             ("Cancel", dialog.destroy)))
+
+
+def add_dialog_menu(dialog, commands):
+    import tkinter as tk
+
+    menubar = tk.Menu(dialog)
+    menu = tk.Menu(menubar, tearoff=False)
+    menubar.add_cascade(label="File", menu=menu)
+    for label, command in commands:
+        menu.add_command(label=label, command=command)
+    dialog.configure(menu=menubar)
+    dialog.bind("<Escape>", lambda event: dialog.destroy())
+
+
+def open_system_print_dialog(parent, path, title):
+    """Print the rendered plot through the operating system's print dialog."""
     import sys
 
-    path = str(Path(filename).resolve())
     if sys.platform == "win32":
-        os.startfile(path)
+        _windows_print_plot(parent, path, title)
+    elif sys.platform == "darwin":
+        _macos_print_plot(path, title)
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+        _gtk_print_plot(path, title)
+
+
+def _windows_print_plot(parent, path, title):
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    from PIL import Image, ImageWin
+
+    class PrintDialog(c.Structure):
+        _fields_ = [
+            ("lStructSize", w.DWORD), ("hwndOwner", w.HWND), ("hDevMode", w.HGLOBAL),
+            ("hDevNames", w.HGLOBAL), ("hDC", w.HDC), ("Flags", w.DWORD),
+            ("nFromPage", w.WORD), ("nToPage", w.WORD), ("nMinPage", w.WORD),
+            ("nMaxPage", w.WORD), ("nCopies", w.WORD), ("hInstance", w.HINSTANCE),
+            ("lCustData", w.LPARAM), ("lpfnPrintHook", c.c_void_p), ("lpfnSetupHook", c.c_void_p),
+            ("lpPrintTemplateName", w.LPCWSTR), ("lpSetupTemplateName", w.LPCWSTR),
+            ("hPrintTemplate", w.HGLOBAL), ("hSetupTemplate", w.HGLOBAL),
+        ]
+
+    class Document(c.Structure):
+        _fields_ = [("cbSize", c.c_int), ("lpszDocName", w.LPCWSTR), ("lpszOutput", w.LPCWSTR),
+                    ("lpszDatatype", w.LPCWSTR), ("fwType", w.DWORD)]
+
+    printed = PrintDialog()
+    printed.lStructSize = c.sizeof(printed)
+    get_ancestor = c.windll.user32.GetAncestor
+    get_ancestor.argtypes, get_ancestor.restype = (w.HWND, w.UINT), w.HWND
+    printed.hwndOwner = get_ancestor(parent.winfo_id(), 2)
+    # Return a DC, print one page, and let the printer driver handle copies.
+    printed.Flags = 0x100 | 0x8 | 0x4 | 0x40000
+    printed.nMinPage = printed.nMaxPage = printed.nCopies = 1
+    show = c.windll.comdlg32.PrintDlgW
+    show.argtypes, show.restype = (c.POINTER(PrintDialog),), w.BOOL
+    gdi = c.windll.gdi32
+    for fn in (gdi.DeleteDC, gdi.StartPage, gdi.EndPage, gdi.EndDoc, gdi.AbortDoc):
+        fn.argtypes, fn.restype = (w.HDC,), c.c_int
+    gdi.GetDeviceCaps.argtypes, gdi.GetDeviceCaps.restype = (w.HDC, c.c_int), c.c_int
+    gdi.StartDocW.argtypes, gdi.StartDocW.restype = (w.HDC, c.POINTER(Document)), c.c_int
+    free = c.windll.kernel32.GlobalFree
+    free.argtypes, free.restype = (w.HGLOBAL,), w.HGLOBAL
+
+    try:
+        if not show(c.byref(printed)):
+            error = c.windll.comdlg32.CommDlgExtendedError()
+            if error:
+                raise RuntimeError(f"Windows could not open the print dialog (error {error:#x}).")
+            return
+        width, height = (gdi.GetDeviceCaps(printed.hDC, cap) for cap in (8, 10))
+        dpi_x, dpi_y = (gdi.GetDeviceCaps(printed.hDC, cap) for cap in (88, 90))
+        if min(width, height, dpi_x, dpi_y) <= 0:
+            raise RuntimeError("The selected printer did not report a printable area.")
+        with Image.open(path) as image:
+            x, y = image.size
+            ppi = image.info.get("dpi", (300, 300))[0]
+            scale = min(1, width * ppi / (x * dpi_x), height * ppi / (y * dpi_y))
+            draw_width = max(1, round(x * scale * dpi_x / ppi))
+            draw_height = max(1, round(y * scale * dpi_y / ppi))
+            left, top = (width - draw_width) // 2, (height - draw_height) // 2
+            doc = Document(c.sizeof(Document), title, None, None, 0)
+            if gdi.StartDocW(printed.hDC, c.byref(doc)) <= 0:
+                raise RuntimeError("Windows could not start the print job.")
+            try:
+                if gdi.StartPage(printed.hDC) <= 0:
+                    raise RuntimeError("Windows could not start the print page.")
+                ImageWin.Dib(image.convert("RGB")).draw(
+                    ImageWin.HDC(printed.hDC), (left, top, left + draw_width, top + draw_height)
+                )
+                if gdi.EndPage(printed.hDC) <= 0 or gdi.EndDoc(printed.hDC) <= 0:
+                    raise RuntimeError("Windows could not finish the print job.")
+            except Exception:
+                gdi.AbortDoc(printed.hDC)
+                raise
+    finally:
+        if printed.hDC:
+            gdi.DeleteDC(printed.hDC)
+        for handle in (printed.hDevMode, printed.hDevNames):
+            if handle:
+                free(handle)
+
+
+def _macos_print_plot(path, title):
+    import subprocess
+
+    script = """
+ObjC.import('AppKit');
+function run(args) {
+    const app = $.NSApplication.sharedApplication;
+    app.setActivationPolicy(0);
+    app.activateIgnoringOtherApps(true);
+    const image = $.NSImage.alloc.initWithContentsOfFile($(args[0]));
+    const size = image.size;
+    if (!size.width || !size.height) throw Error('The plot could not be opened for printing.');
+    const view = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, size.width, size.height));
+    view.setImage(image);
+    view.setImageScaling(3);
+    const info = $.NSPrintInfo.sharedPrintInfo.copy;
+    info.setHorizontalPagination(1);
+    info.setVerticalPagination(1);
+    const operation = $.NSPrintOperation.printOperationWithViewPrintInfo(view, info);
+    operation.setJobTitle($(args[1]));
+    operation.setShowsPrintPanel(true);
+    operation.runOperation;
+}
+"""
+    completed = subprocess.run(
+        ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, str(path), title],
+        capture_output=True, text=True,
+    )
+    if completed.returncode:
+        raise RuntimeError(completed.stderr.strip() or "macOS could not open the print dialog.")
+
+
+def _gtk_print_plot(path, title):
+    import ctypes as c
+
+    from PIL import Image
+
+    try:
+        gtk = c.CDLL("libgtk-3.so.0")
+        cairo = c.CDLL("libcairo.so.2")
+    except OSError as exc:
+        raise RuntimeError("GTK 3 and Cairo are required for the Linux print dialog.") from exc
+
+    pointer, integer, real = c.c_void_p, c.c_int, c.c_double
+
+    def bind(library, name, result, *args):
+        function = getattr(library, name)
+        function.restype, function.argtypes = result, args
+        return function
+
+    if not bind(gtk, "gtk_init_check", integer, pointer, pointer)(None, None):
+        raise RuntimeError("GTK could not connect to the desktop print dialog.")
+    operation = bind(gtk, "gtk_print_operation_new", pointer)()
+    unref = bind(gtk, "g_object_unref", None, pointer)
+    create_surface = bind(cairo, "cairo_image_surface_create_from_png", pointer, c.c_char_p)
+    surface = create_surface(os.fsencode(path))
+    destroy_surface = bind(cairo, "cairo_surface_destroy", None, pointer)
+    try:
+        if bind(cairo, "cairo_surface_status", integer, pointer)(surface):
+            raise RuntimeError("The plot could not be opened for printing.")
+        with Image.open(path) as image:
+            pixel_width, pixel_height = image.size
+            ppi = image.info.get("dpi", (300, 300))[0]
+
+        context = bind(gtk, "gtk_print_context_get_cairo_context", pointer, pointer)
+        width = bind(gtk, "gtk_print_context_get_width", real, pointer)
+        height = bind(gtk, "gtk_print_context_get_height", real, pointer)
+        translate = bind(cairo, "cairo_translate", None, pointer, real, real)
+        scale_context = bind(cairo, "cairo_scale", None, pointer, real, real)
+        set_source = bind(cairo, "cairo_set_source_surface", None, pointer, pointer, real, real)
+        paint = bind(cairo, "cairo_paint", None, pointer)
+        draw_page = c.CFUNCTYPE(None, pointer, pointer, integer, pointer)
+
+        @draw_page
+        def draw(_operation, page, _number, _data):
+            cr = context(page)
+            page_width, page_height = width(page), height(page)
+            ratio = min(72 / ppi, page_width / pixel_width, page_height / pixel_height)
+            translate(cr, (page_width - pixel_width * ratio) / 2,
+                      (page_height - pixel_height * ratio) / 2)
+            scale_context(cr, ratio, ratio)
+            set_source(cr, surface, 0, 0)
+            paint(cr)
+
+        bind(gtk, "gtk_print_operation_set_n_pages", None, pointer, integer)(operation, 1)
+        bind(gtk, "gtk_print_operation_set_unit", None, pointer, integer)(operation, 1)  # Points.
+        bind(gtk, "gtk_print_operation_set_embed_page_setup", None, pointer, integer)(operation, 1)
+        bind(gtk, "gtk_print_operation_set_job_name", None, pointer, c.c_char_p)(
+            operation, title.encode()
+        )
+        connect = bind(gtk, "g_signal_connect_data", c.c_ulong, pointer, c.c_char_p,
+                       draw_page, pointer, pointer, integer)
+        connect(operation, b"draw-page", draw, None, None, 0)
+        run = bind(gtk, "gtk_print_operation_run", integer, pointer, integer, pointer, pointer)
+        if run(operation, 0, None, None) == 0:  # PRINT_DIALOG action, ERROR result.
+            raise RuntimeError("GTK could not complete the print operation.")
+    finally:
+        destroy_surface(surface)
+        unref(operation)
 
 
 def run_with_progress(parent, title, work):
@@ -2755,6 +3282,7 @@ def run_with_progress(parent, title, work):
     cancel_button = ttk.Button(body, text="Cancel", command=cancel)
     cancel_button.pack(anchor="e")
     dialog.protocol("WM_DELETE_WINDOW", cancel)
+    add_dialog_menu(dialog, (("Cancel", cancel),))
     dialog.bind("<Escape>", cancel)
 
     def report(fraction, detail):
@@ -2959,7 +3487,27 @@ def configure_desktop_style(root):
               foreground=[("selected", "#007b74"), ("disabled", "#8994a4")])
 
 
-def open_analysis_window(parent, result, *, container=None, tabs=None):
+PLOT_VIEW_OPTIONS = ("Show LQ", "Dispersion prescription labels", "95% CI of mean",
+                     "Beta mean", "95% beta interval", "Clinical prescription labels")
+
+
+def add_plot_view_options(menu):
+    menu.add_separator()
+    for label in PLOT_VIEW_OPTIONS:
+        menu.add_checkbutton(label=label, state="disabled")
+
+
+def sync_plot_view_options(menu, alternatives, active):
+    for label in PLOT_VIEW_OPTIONS:
+        if alternatives is None:
+            menu.entryconfigure(label, state="disabled", command="", variable="")
+            continue
+        kind, variable, widget, command = alternatives[label]
+        menu.entryconfigure(label, variable=variable, command=command,
+                            state="normal" if kind == active and not widget.instate(["disabled"]) else "disabled")
+
+
+def open_analysis_window(parent, result, *, container=None, tabs=None, settings_path=None):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
@@ -3055,14 +3603,16 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
             messagebox.showerror("Plot settings", str(exc), parent=window)
 
     canvas.get_tk_widget().bind("<Configure>", lambda event: redraw(), add="+")
+    display_options = {}
     for label, var in [
         ("Show LQ", show_lq),
         ("Prescription labels", show_labels),
         ("95% CI of mean", show_ci),
     ]:
-        ttk.Checkbutton(options_bar, text=label, variable=var, command=redraw).pack(
-            side="left", padx=5
-        )
+        control = ttk.Checkbutton(options_bar, text=label, variable=var, command=redraw)
+        control.pack(side="left", padx=5)
+        name = "Dispersion prescription labels" if var is show_labels else label
+        display_options[name] = ("dispersion", var, control, redraw)
     ttk.Label(options_bar, text="Reference EQD2 (Gy)").pack(side="left", padx=(15, 3))
     ttk.Entry(options_bar, textvariable=reference_var, width=9).pack(side="left")
     ttk.Button(options_bar, text="Apply", command=redraw).pack(side="left", padx=5)
@@ -3111,6 +3661,8 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
     ]:
         control = ttk.Checkbutton(clinical_controls, text=label, variable=var, command=redraw_clinical)
         control.pack(side="left", padx=(0, 8))
+        name = "Clinical prescription labels" if var is clinical_labels else label
+        display_options[name] = ("clinical", var, control, redraw_clinical)
         if var is not clinical_labels:
             beta_controls.append(control)
 
@@ -3269,21 +3821,21 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
 
     def export_tables_dialog():
         dialog = tk.Toplevel(window)
-        dialog.title("Export analysis tables")
+        dialog.title("Export results")
         dialog.transient(window)
         dialog.grab_set()
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
         fmt = tk.StringVar(value="CSV")
         scope = tk.StringVar(value="Current set")
-        with_plots = tk.BooleanVar(value=False)
+        with_grid = tk.BooleanVar(value=False)
         with_robust = tk.BooleanVar(value=False)
         ttk.Label(body, text="Table format").grid(row=0, column=0, sticky="w", pady=5)
         ttk.Combobox(
             body,
             textvariable=fmt,
             state="readonly",
-            values=("CSV", "TSV", "LaTeX", "JSON"),
+            values=("CSV", "Excel", "TSV", "JSON", "LaTeX"),
             width=25,
         ).grid(row=0, column=1, padx=10)
         ttk.Label(body, text="Export scope").grid(row=1, column=0, sticky="w", pady=5)
@@ -3295,7 +3847,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
             width=25,
         ).grid(row=1, column=1, padx=10)
         ttk.Checkbutton(
-            body, text="Include dispersion plots (PNG, 300 PPI)", variable=with_plots
+            body, text="Include optimization grid", variable=with_grid
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=5)
         ttk.Checkbutton(body, text="Calculate and include robustness", variable=with_robust).grid(
             row=3, column=0, columnspan=2, sticky="w", pady=5
@@ -3330,15 +3882,9 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
                 for index in indices:
                     detail = cache[index]
                     paths += export_analysis_tables(
-                        detail, folder, {"LaTeX": "tex"}.get(fmt.get(), fmt.get().lower())
+                        detail, folder, {"LaTeX": "tex", "Excel": "xlsx"}.get(fmt.get(), fmt.get().lower()),
+                        include_grid=with_grid.get()
                     )
-                    if with_plots.get():
-                        path = Path(folder) / (_analysis_stem(detail["name"]) + "_dispersion.png")
-                        display_options = options()
-                        if index != selector.current():
-                            display_options["reference"] = detail["reference"]
-                        export_dispersion_plot(detail, path, **display_options)
-                        paths.append(path)
                 refresh_robustness()
                 dialog.destroy()
                 messagebox.showinfo(
@@ -3353,66 +3899,9 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
         ttk.Button(body, text="Choose folder and export…", command=save_tables).grid(
             row=4, column=1, pady=(12, 0)
         )
+        add_dialog_menu(dialog, (("Choose folder and export…", save_tables), ("Cancel", dialog.destroy)))
 
-    def export_plot_dialog(clinical=False):
-        plot_name = "clinical evaluation plot" if clinical else "dispersion plot"
-        dialog = tk.Toplevel(window)
-        dialog.title("Export " + plot_name)
-        dialog.transient(window)
-        dialog.grab_set()
-        body = ttk.Frame(dialog, padding=16)
-        body.pack()
-        fmt = tk.StringVar(value=next(iter(IMAGE_FORMATS)))
-        ppi = tk.StringVar(value="300")
-        ttk.Label(body, text="Image format").grid(row=0, column=0, pady=5, sticky="w")
-        ttk.Combobox(
-            body,
-            textvariable=fmt,
-            state="readonly",
-            values=list(IMAGE_FORMATS),
-            width=18,
-        ).grid(row=0, column=1, padx=8)
-        ttk.Label(body, text="Resolution (PPI)").grid(row=1, column=0, pady=5, sticky="w")
-        ttk.Entry(body, textvariable=ppi, width=20).grid(row=1, column=1, padx=8)
-
-        def save_plot():
-            try:
-                value = _validated_ppi(ppi.get())
-                suffix = "_clinical_evaluation" if clinical else "_dispersion"
-                ext = IMAGE_FORMATS[fmt.get()]
-                path = filedialog.asksaveasfilename(
-                    parent=dialog,
-                    title="Save " + plot_name,
-                    initialfile=_analysis_stem(current()["name"]) + suffix + ext,
-                    defaultextension=ext,
-                    filetypes=[(fmt.get(), "*" + ext)],
-                )
-                if not path:
-                    return
-                path = Path(path).with_suffix(ext)
-                if clinical:
-                    export_clinical_plot(current()["clinical"], path, ppi=value, **clinical_options())
-                else:
-                    export_dispersion_plot(current(), path, ppi=value, **options())
-                dialog.destroy()
-                messagebox.showinfo("Plot exported", f"Saved {path}", parent=window)
-            except Exception as exc:
-                messagebox.showerror("Image export error", str(exc), parent=dialog)
-
-        ttk.Button(body, text="Cancel", command=dialog.destroy).grid(row=2, column=0, pady=(12, 0))
-        ttk.Button(body, text="Save image…", command=save_plot).grid(row=2, column=1, pady=(12, 0))
-
-    ttk.Button(toolbar, text="Export tables…", command=export_tables_dialog).pack(
-        side="left", padx=(0, 7)
-    )
-    ttk.Button(toolbar, text="Export dispersion plot…", command=export_plot_dialog).pack(
-        side="left"
-    )
-    clinical_export = ttk.Button(
-        clinical_controls, text="Export clinical evaluation plot…",
-        command=lambda: export_plot_dialog(clinical=True),
-    )
-    clinical_export.pack(side="right")
+    ttk.Button(toolbar, text="Export results…", command=export_tables_dialog).pack(side="left")
 
     def select_set(_event=None):
         a = current()
@@ -3448,7 +3937,6 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
         clinical_text.delete("1.0", "end")
         clinical_text.insert("1.0", information)
         clinical_text.configure(state="disabled")
-        clinical_export.configure(state="normal" if clinical else "disabled")
         for control in beta_controls:
             control.configure(state="normal" if clinical and clinical["beta"] else "disabled")
         refresh_robustness()
@@ -3465,43 +3953,23 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
             return "clinical"
         return None
 
-    def write_selected_plot(path):
-        if selected_plot() == "clinical":
-            export_clinical_plot(current()["clinical"], path, **clinical_options())
-        elif selected_plot() == "dispersion":
-            export_dispersion_plot(current(), path, **options())
-        else:
-            return False
-        return True
+    def output_plot(printing=False):
+        kind = selected_plot()
+        if kind is None:
+            return
+        try:
+            data, display = ((current()["clinical"], clinical_options()) if kind == "clinical"
+                             else (current(), options()))
+        except ValueError as exc:
+            messagebox.showerror("Plot settings", str(exc), parent=window)
+            return
+        plot_output_dialog(window, kind, data, display, settings_path, printing)
 
     def save_selected_plot():
-        if selected_plot() is None:
-            return
-        selected_type = tk.StringVar(value="PDF")
-        path = filedialog.asksaveasfilename(
-            parent=window, title="Save plot", defaultextension=".pdf",
-            initialfile=_analysis_stem(current()["name"]) + "_" + selected_plot() + ".pdf",
-            filetypes=[(name, "*" + extension) for name, extension in IMAGE_FORMATS.items()],
-            typevariable=selected_type,
-        )
-        if path:
-            try:
-                extension = IMAGE_FORMATS[selected_type.get()]
-                write_selected_plot(Path(path).with_suffix(extension))
-            except Exception as exc:
-                messagebox.showerror("Save plot", str(exc), parent=window)
+        output_plot()
 
     def print_selected_plot():
-        if selected_plot() is None:
-            return
-        import tempfile
-
-        try:
-            path = Path(tempfile.mkdtemp(prefix="rd-dq-print-")) / "analysis.pdf"
-            write_selected_plot(path)
-            open_print_preview(path)
-        except Exception as exc:
-            messagebox.showerror("Print plot", str(exc), parent=window)
+        output_plot(printing=True)
 
     def update_plot_actions(_event=None):
         if embedded:
@@ -3510,16 +3978,24 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
             state = "normal" if selected_plot() is not None else "disabled"
             analysis_file.entryconfigure("Save plot…", state=state)
             analysis_file.entryconfigure("Print plot…", state=state)
+            analysis_commands.entryconfigure("Apply reference EQD2",
+                                             state="normal" if selected_plot() == "dispersion" else "disabled")
+            analysis_commands.entryconfigure("Run robustness",
+                                             state="normal" if tabs.select() == str(robust_page) else "disabled")
+            sync_plot_view_options(view_menu, display_options, selected_plot())
 
     clinical_tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
     selector.bind("<<ComboboxSelected>>", select_set)
     if embedded:
         toolbar.pack_forget()
         outer.export_tables = export_tables_dialog
-        outer.export_plot = export_plot_dialog
-        outer.has_clinical = lambda: current()["clinical"] is not None
-        outer.save_plot = save_selected_plot
-        outer.print_plot = print_selected_plot
+        outer.output_plot = output_plot
+        outer.selected_plot = selected_plot
+        outer.display_options = display_options
+        outer.apply_reference = redraw
+        outer.run_robustness = calculate_robustness
+        outer.is_dispersion = lambda: selected_plot() == "dispersion"
+        outer.is_robustness = lambda: tabs.select() == str(robust_page)
         outer.can_save_plot = lambda: selected_plot() is not None
     else:
         analysis_menubar = tk.Menu(window)
@@ -3527,16 +4003,20 @@ def open_analysis_window(parent, result, *, container=None, tabs=None):
         analysis_file = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="File", menu=analysis_file)
         analysis_file.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_selected_plot)
-        analysis_file.add_command(label="Save tables…", command=export_tables_dialog)
         analysis_file.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_selected_plot)
+        analysis_file.add_command(label="Export results…", command=export_tables_dialog)
         analysis_file.add_separator()
         analysis_file.add_command(label="Close", command=window.destroy)
-        analysis_exports = tk.Menu(analysis_menubar, tearoff=False)
-        analysis_menubar.add_cascade(label="Export", menu=analysis_exports)
-        analysis_exports.add_command(label="Export tables…", command=export_tables_dialog)
-        analysis_exports.add_command(label="Export dispersion plot…", command=export_plot_dialog)
-        analysis_exports.add_command(label="Export clinical evaluation plot…",
-                                     command=lambda: export_plot_dialog(clinical=True))
+        analysis_commands = tk.Menu(analysis_menubar, tearoff=False)
+        analysis_menubar.add_cascade(label="Analysis", menu=analysis_commands)
+        analysis_commands.add_command(label="Apply reference EQD2", command=redraw)
+        analysis_commands.add_command(label="Run robustness", command=calculate_robustness)
+        view_menu = tk.Menu(analysis_menubar, tearoff=False)
+        analysis_menubar.add_cascade(label="View", menu=view_menu)
+        for page in tabs.tabs():
+            view_menu.add_command(label=tabs.tab(page, "text"), command=lambda page=page: tabs.select(page))
+        add_plot_view_options(view_menu)
+        add_manual_menu(analysis_menubar)
         tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
         window.bind("<Control-s>", lambda event: save_selected_plot())
         window.bind("<Control-p>", lambda event: print_selected_plot())
@@ -3594,7 +4074,6 @@ def launch_gui(db_path=None):
     }
     var_method = tk.StringVar(value=method_labels["sse"])
     plot_settings_path = store.path.with_name("plot_settings.json")
-    plot_settings = read_plot_settings(plot_settings_path)
     for index, (label, var) in enumerate(
         [("q start (Gy)", var_start), ("q end (Gy)", var_end), ("q step (Gy)", var_step)]
     ):
@@ -3624,7 +4103,7 @@ def launch_gui(db_path=None):
             ("New set", lambda: edit_dialog()),
             ("Edit set", lambda: edit_selected()),
             ("Import…", lambda: import_set_csv()),
-            ("Export…", lambda: export_set_csv()),
+            ("Export…", lambda: export_set()),
         ]
     ):
         ttk.Button(management_actions, text=label, width=11, command=command).grid(
@@ -3744,7 +4223,7 @@ def launch_gui(db_path=None):
     result_tabs.pack(fill="both", expand=True)
     plotbox = ttk.Frame(result_tabs)
     result_tabs.add(plotbox, text="Optimization profile")
-    fig = Figure(figsize=(plot_settings["width_in"], plot_settings["height_in"]), dpi=100)
+    fig = Figure(figsize=(DEFAULT_PLOT_SETTINGS["width_in"], DEFAULT_PLOT_SETTINGS["height_in"]), dpi=100)
     ax = fig.add_subplot(111)
     canvas = FigureCanvasTkAgg(fig, master=plotbox)
     canvas.get_tk_widget().pack(fill="both", expand=True)
@@ -3779,12 +4258,26 @@ def launch_gui(db_path=None):
         analysis_button.configure(state=analysis_state)
         analysis_menu.entryconfigure("Run optimization", state=run_state)
         analysis_menu.entryconfigure("Analysis…", state=analysis_state)
+        file_menu.entryconfigure("Export results…", state=analysis_state)
+        export_button.configure(state=analysis_state)
         view = result_holder.get("embedded_analysis")
         plot_ready = analysis_state == "normal" and workspace_tabs.select() == str(results_area) and (
             result_tabs.select() == str(plotbox) or (view is not None and view.can_save_plot())
         )
         for label in ("Save plot…", "Print plot…"):
             file_menu.entryconfigure(label, state="normal" if plot_ready else "disabled")
+        results_visible = workspace_tabs.select() == str(results_area)
+        analysis_menu.entryconfigure("Apply reference EQD2", state=(
+            "normal" if view is not None and results_visible and view.is_dispersion() else "disabled"
+        ))
+        analysis_menu.entryconfigure("Run robustness", state=(
+            "normal" if view is not None and results_visible and view.is_robustness() else "disabled"
+        ))
+        sync_plot_view_options(view_menu, view.display_options if view else None,
+                               view.selected_plot() if view and results_visible else None)
+        set_state = "normal" if focused.get() in tab_views else "disabled"
+        for label in ("Save α/β", "Select all prescriptions", "Clear all prescriptions"):
+            set_menu.entryconfigure(label, state=set_state)
 
     def invalidate_result(*_args):
         clear_analysis_tabs()
@@ -3803,185 +4296,6 @@ def launch_gui(db_path=None):
         draw_blank_plot()
         canvas.draw_idle()
         sync_action_states()
-
-    def plot_settings_dialog():
-        """Edit visualization parameters without changing any optimization data."""
-        dialog = tk.Toplevel(root)
-        dialog.title("Plot settings — RD EQD2 optimization")
-        dialog.geometry("700x635")
-        dialog.minsize(630, 520)
-        dialog.transient(root)
-        dialog.grab_set()
-        wrapper = ttk.Frame(dialog, padding=12)
-        wrapper.pack(fill="both", expand=True)
-        notebook = ttk.Notebook(wrapper)
-        notebook.pack(fill="both", expand=True)
-        tab_labels = [
-            ("Titles & axes", "titles"),
-            ("Fonts & image", "type"),
-            ("Curves & layout", "styles"),
-        ]
-        tab_frames = {}
-        tab_canvases = {}
-        for text_label, code in tab_labels:
-            tab = ttk.Frame(notebook, padding=12)
-            notebook.add(tab, text=text_label)
-            panel, tab_frames[code], tab_canvases[code] = _vertical_scroll_panel(tab)
-            panel.pack(fill="both", expand=True)
-        vars_ = {}
-
-        def reset_fields():
-            for k, v in DEFAULT_PLOT_SETTINGS.items():
-                vars_[k].set(v)
-
-        def numeric_field(tab, key, label, row, col=0, width=15):
-            ttk.Label(tab, text=label).grid(
-                row=row, column=col * 2, sticky="w", padx=(0, 8), pady=6
-            )
-            ttk.Entry(tab, textvariable=vars_[key], width=width).grid(
-                row=row, column=col * 2 + 1, sticky="ew", pady=6, padx=(0, 16)
-            )
-
-        def string_field(tab, key, label, row, width=51):
-            ttk.Label(tab, text=label).grid(row=row, column=0, sticky="w", pady=7)
-            ttk.Entry(tab, textvariable=vars_[key], width=width).grid(
-                row=row, column=1, columnspan=3, sticky="ew", pady=7
-            )
-
-        def checkbox_field(tab, key, label, row, col=0):
-            ttk.Checkbutton(tab, text=label, variable=vars_[key]).grid(
-                row=row, column=col * 2, columnspan=2, sticky="w", padx=(0, 16), pady=6
-            )
-
-        for key, value in plot_settings.items():
-            if isinstance(value, bool):
-                vars_[key] = tk.BooleanVar(value=value)
-            else:
-                vars_[key] = tk.StringVar(value=str(value))
-        titles = tab_frames["titles"]
-        ttk.Label(
-            titles,
-            text="Leave a text field blank to use the automatic RD EQD2 label.",
-            foreground="#555555",
-        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
-        string_field(titles, "title", "Graph title", 1)
-        string_field(titles, "x_label", "Horizontal axis", 2)
-        string_field(titles, "y_label", "Vertical axis", 3)
-        ttk.Separator(titles, orient="horizontal").grid(
-            row=4, column=0, columnspan=4, sticky="ew", pady=12
-        )
-        ttk.Label(titles, text="Axis limits (leave blank for automatic scaling)").grid(
-            row=5, column=0, columnspan=4, sticky="w", pady=(0, 6)
-        )
-        numeric_field(titles, "y_min", "Y minimum", 7)
-        numeric_field(titles, "y_max", "Y maximum", 7, 1)
-        titles.columnconfigure(1, weight=1)
-        titles.columnconfigure(3, weight=1)
-        typography = tab_frames["type"]
-        numeric_field(typography, "width_in", "Export width (inches)", 0)
-        numeric_field(typography, "height_in", "Export height (inches)", 0, 1)
-        ttk.Label(
-            typography,
-            text="Image dimensions affect exported PDF, JPG, PNG, EPS and SVG files.\n"
-            "Image resolution (PPI) remains selectable in the Export image window.",
-            foreground="#555555",
-            justify="left",
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 16))
-        ttk.Label(typography, text="Font family").grid(row=2, column=0, sticky="w", pady=6)
-        ttk.Combobox(
-            typography,
-            textvariable=vars_["font_family"],
-            state="readonly",
-            values=(
-                "DejaVu Sans",
-                "DejaVu Serif",
-                "Liberation Sans",
-                "Liberation Serif",
-                "monospace",
-            ),
-            width=22,
-        ).grid(row=2, column=1, columnspan=3, sticky="w", pady=6)
-        numeric_field(typography, "title_font", "Graph title font (pt)", 3)
-        numeric_field(typography, "axis_font", "Axis label font (pt)", 3, 1)
-        numeric_field(typography, "tick_font", "Tick label font (pt)", 4)
-        numeric_field(typography, "legend_font", "Legend font (pt)", 4, 1)
-        numeric_field(typography, "summary_font", "Statistics font (pt)", 5)
-        numeric_field(typography, "dq_font", r"Dq label font (pt)", 5, 1)
-        ttk.Checkbutton(
-            typography,
-            text="Tight-crop exported image (may change exact dimensions)",
-            variable=vars_["tight_crop"],
-        ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(14, 2))
-        typography.columnconfigure(1, weight=1)
-        typography.columnconfigure(3, weight=1)
-        styles = tab_frames["styles"]
-        numeric_field(styles, "line_width", "Curve width (pt)", 0)
-        numeric_field(styles, "minimum_size", "Minimum marker size", 0, 1)
-        numeric_field(styles, "bounds_width", "Bounds line width", 1)
-        numeric_field(styles, "bounds_alpha", "Bounds shading opacity", 1, 1)
-        numeric_field(styles, "grid_alpha", "Grid opacity", 2)
-        for key, label, row, col, choices in [
-            ("line_style", "Curve line style", 3, 0, ("-", "--", ":", "-.")),
-            ("grid_style", "Grid line style", 3, 1, ("-", "--", ":", "-.")),
-        ]:
-            ttk.Label(styles, text=label).grid(row=row, column=col * 2, sticky="w", pady=6)
-            ttk.Combobox(
-                styles, textvariable=vars_[key], values=choices, state="readonly", width=16
-            ).grid(row=row, column=col * 2 + 1, sticky="ew", padx=(0, 16), pady=6)
-        numeric_field(styles, "curve_color", "First curve color", 5, width=16)
-        numeric_field(styles, "bounds_color", "Bounds color (optional)", 5, 1, width=16)
-        ttk.Label(
-            styles,
-            text="Use named Matplotlib colors or hex codes (e.g., #1f77b4). "
-            "Blank bounds color follows its curve.",
-            foreground="#555555",
-        ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 12))
-        checkbox_field(styles, "show_title", "Show title", 7)
-        checkbox_field(styles, "show_legend", "Show legend", 7, 1)
-        checkbox_field(styles, "show_grid", "Show grid", 8)
-        checkbox_field(styles, "show_bounds", "Show profile bounds", 8, 1)
-        checkbox_field(styles, "show_minimum", "Show Dq minimum markers", 9)
-        checkbox_field(styles, "show_summary", "Show optimization statistics", 9, 1)
-        styles.columnconfigure(1, weight=1)
-        styles.columnconfigure(3, weight=1)
-        for tab_canvas in tab_canvases.values():
-            _bind_vertical_scroll(tab_canvas, tab_canvas)
-        foot = ttk.Frame(wrapper)
-        foot.pack(fill="x", pady=(12, 0))
-        ttk.Button(foot, text="Restore defaults", command=reset_fields).pack(side="left")
-
-        def apply_settings():
-            try:
-                validated = normalized_plot_settings({k: v.get() for k, v in vars_.items()})
-            except (ValueError, TypeError) as exc:
-                messagebox.showerror("Invalid plot setting", str(exc), parent=dialog)
-                return
-            plot_settings.clear()
-            plot_settings.update(validated)
-            if result_holder["result"] is not None:
-                result_holder["result"]["plot_settings"] = dict(plot_settings)
-                draw_range_plot(ax, result_holder["result"])
-            else:
-                draw_blank_plot()
-            canvas.draw_idle()
-            try:
-                write_plot_settings(plot_settings_path, plot_settings)
-            except OSError as exc:
-                messagebox.showwarning(
-                    "Plot preferences not saved",
-                    f"The settings were applied but could not be saved for the next session: {exc}",
-                    parent=dialog,
-                )
-            dialog.destroy()
-
-        ttk.Button(foot, text="Cancel", command=dialog.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(foot, text="Apply", command=apply_settings).pack(side="right")
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        ttk.Label(
-            wrapper,
-            text="Settings affect the graph and exported images, not RD EQD2 calculations.",
-            foreground="#555555",
-        ).pack(anchor="w", pady=(8, 0))
 
     def method_key():
         return next(
@@ -4191,7 +4505,7 @@ def launch_gui(db_path=None):
 
     prescription_tabs.bind("<<NotebookTabChanged>>", prescription_tab_changed)
 
-    def export_set_csv():
+    def export_set():
         key = focused.get()
         if key not in dataset_cache:
             messagebox.showinfo(
@@ -4203,23 +4517,37 @@ def launch_gui(db_path=None):
         except ValueError as exc:
             messagebox.showerror("Cannot export prescriptions set", str(exc), parent=root)
             return
-        path = filedialog.asksaveasfilename(
-            parent=root,
-            title="Export prescriptions set",
-            defaultextension=".csv",
-            initialfile=_analysis_stem(record["name"]) + ".csv",
-            filetypes=[("CSV files", "*.csv")],
-        )
-        if not path:
-            return
-        try:
-            export_prescriptions_set(record, path)
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Cannot export prescriptions set", str(exc), parent=root)
-            return
-        status.set(
-            f"Exported {len(record['prescriptions'])} prescriptions from {record['name']} with α/β = {record['alpha_beta']:g} Gy."
-        )
+        dialog = tk.Toplevel(root)
+        dialog.title("Export prescriptions set")
+        dialog.transient(root)
+        dialog.grab_set()
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        formats = {"CSV": ".csv", "Excel": ".xlsx", "JSON": ".json"}
+        fmt = tk.StringVar(dialog, value="CSV")
+        ttk.Label(body, text="File type").grid(row=0, column=0, padx=(0, 8))
+        ttk.Combobox(body, textvariable=fmt, state="readonly", values=tuple(formats)).grid(row=0, column=1)
+
+        def export():
+            suffix = formats[fmt.get()]
+            path = filedialog.asksaveasfilename(
+                parent=dialog, title="Export prescriptions set", defaultextension=suffix,
+                initialfile=_analysis_stem(record["name"]) + suffix,
+                filetypes=[(fmt.get(), "*" + suffix)],
+            )
+            if not path:
+                return
+            try:
+                export_prescriptions_set(record, Path(path).with_suffix(suffix))
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Cannot export prescriptions set", str(exc), parent=dialog)
+                return
+            status.set(f"Exported {len(record['prescriptions'])} prescriptions from {record['name']}.")
+            dialog.destroy()
+
+        ttk.Button(body, text="Cancel", command=dialog.destroy).grid(row=1, column=0, pady=(12, 0))
+        ttk.Button(body, text="Export…", command=export).grid(row=1, column=1, pady=(12, 0))
+        add_dialog_menu(dialog, (("Export…", export), ("Cancel", dialog.destroy)))
 
     def set_enabled_changed(key):
         sync_prescription_tabs(prefer_id=key if enabled_vars[key].get() else None)
@@ -4519,7 +4847,18 @@ def launch_gui(db_path=None):
         ttk.Button(actions, text="Save prescriptions set", command=save_form).pack(
             side="right", padx=4
         )
-        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        add_dialog_menu(dialog, (("Save prescriptions set", save_form),
+                                 ("Add prescription", add_row), ("Cancel", dialog.destroy)))
+        menubar = dialog.nametowidget(dialog.cget("menu"))
+
+        def fill_remove_menu():
+            remove_menu.delete(0, "end")
+            for index, row in enumerate(rows, start=1):
+                label = row["values"][0].get().strip() or f"Prescription {index}"
+                remove_menu.add_command(label=label, command=lambda row=row: remove_row(row))
+
+        remove_menu = tk.Menu(menubar, tearoff=False, postcommand=fill_remove_menu)
+        menubar.add_cascade(label="Remove prescription", menu=remove_menu)
         name_entry.focus_set()
 
     def edit_selected():
@@ -4578,7 +4917,6 @@ def launch_gui(db_path=None):
                 "bounds",
                 text=f"{res['bound_pct']:g}% {'range' if method == 'range' else 'SD'} bounds (Gy)",
             )
-            res["plot_settings"] = dict(plot_settings)
             existing = result_holder.get("analysis_window")
             if existing is not None and existing.winfo_exists():
                 existing.destroy()
@@ -4586,7 +4924,7 @@ def launch_gui(db_path=None):
             result_holder["result"] = res
             clear_analysis_tabs()
             result_holder["embedded_analysis"] = open_analysis_window(
-                root, res, container=analysis_controls, tabs=result_tabs
+                root, res, container=analysis_controls, tabs=result_tabs, settings_path=plot_settings_path
             )
             result_tabs.select(plotbox)
             for item in results_table.get_children():
@@ -4645,105 +4983,6 @@ def launch_gui(db_path=None):
             status.set("Optimization failed. Review the inputs and run again.")
             messagebox.showerror("Calculation error", str(exc), parent=root)
 
-    def save():
-        if result_holder["result"] is None:
-            messagebox.showinfo("Export", "Run optimization first.", parent=root)
-            return
-        folder = filedialog.askdirectory(title="Choose output folder")
-        if folder:
-            try:
-                export(result_holder["result"], folder)
-                messagebox.showinfo("Saved", f"Saved CSV data and graph to {folder}", parent=root)
-            except Exception as exc:
-                messagebox.showerror("Export error", str(exc), parent=root)
-
-    def image_export_dialog():
-        if result_holder["result"] is None:
-            messagebox.showinfo("Export image", "Run optimization first.", parent=root)
-            return
-        dialog = tk.Toplevel(root)
-        dialog.title("Export plot image")
-        dialog.resizable(False, False)
-        dialog.transient(root)
-        dialog.grab_set()
-        body = ttk.Frame(dialog, padding=16)
-        body.pack(fill="both", expand=True)
-        fmt_var = tk.StringVar(value=next(iter(IMAGE_FORMATS)))
-        ppi_var = tk.StringVar(value="300")
-        ttk.Label(body, text="Image type").grid(row=0, column=0, sticky="w", padx=(0, 16), pady=5)
-        format_input = ttk.Combobox(
-            body, textvariable=fmt_var, state="readonly", width=20, values=list(IMAGE_FORMATS)
-        )
-        format_input.grid(row=0, column=1, sticky="ew", pady=5)
-        ttk.Label(body, text="Resolution (PPI)").grid(
-            row=1, column=0, sticky="w", padx=(0, 16), pady=5
-        )
-        ppi_input = ttk.Entry(body, textvariable=ppi_var, width=22)
-        ppi_input.grid(row=1, column=1, sticky="ew", pady=5)
-        ttk.Label(
-            body,
-            text="PDF, EPS and SVG use vector graphics; PPI applies to raster elements.",
-            wraplength=370,
-            foreground="#555555",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 10))
-        body.columnconfigure(1, weight=1)
-        actions = ttk.Frame(body)
-        actions.grid(row=3, column=0, columnspan=2, sticky="e", pady=(5, 0))
-
-        def save_image():
-            # Validate the resolution before opening the file chooser.
-            try:
-                ppi_value = float(ppi_var.get())
-                if (
-                    not math.isfinite(ppi_value)
-                    or not ppi_value.is_integer()
-                    or not 1 <= ppi_value <= 1200
-                ):
-                    raise ValueError()
-            except (TypeError, ValueError):
-                messagebox.showerror(
-                    "Invalid PPI", "Enter a whole-number PPI between 1 and 1200.", parent=dialog
-                )
-                ppi_input.focus_set()
-                return
-            ext = IMAGE_FORMATS[fmt_var.get()]
-            path = filedialog.asksaveasfilename(
-                parent=dialog,
-                title="Save optimization plot",
-                initialfile="optimization_profile" + ext,
-                defaultextension=ext,
-                filetypes=[(fmt_var.get(), "*" + ext)],
-            )
-            if not path:
-                return
-            # The chosen type governs export even when a typed filename has
-            # another or no extension. Never save JPEG bits to a .png path.
-            destination = Path(path)
-            if destination.suffix.lower() != ext:
-                if destination.suffix.lower() in IMAGE_EXTENSIONS:
-                    destination = destination.with_suffix(ext)
-                elif not destination.suffix:
-                    destination = destination.with_suffix(ext)
-                else:
-                    messagebox.showerror(
-                        "Invalid file name",
-                        f"Use a {ext} extension for the selected image type.",
-                        parent=dialog,
-                    )
-                    return
-            try:
-                export_image(result_holder["result"], destination, ppi=int(ppi_value))
-            except Exception as exc:
-                messagebox.showerror("Image export error", str(exc), parent=dialog)
-                return
-            dialog.destroy()
-            messagebox.showinfo("Saved image", f"Saved plot to {destination}", parent=root)
-
-        ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(actions, text="Save image…", command=save_image).pack(side="right")
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        ppi_input.focus_set()
-
     def open_analysis():
         if result_holder["result"] is None:
             return
@@ -4752,92 +4991,77 @@ def launch_gui(db_path=None):
             existing.lift()
             existing.focus_set()
             return
-        result_holder["analysis_window"] = open_analysis_window(root, result_holder["result"])
+        result_holder["analysis_window"] = open_analysis_window(root, result_holder["result"], settings_path=plot_settings_path)
 
     analysis_button = ttk.Button(result_toolbar, text="Analysis…", command=open_analysis)
     analysis_button.pack(side="right", padx=(8, 0))
     run_button = ttk.Button(bar, text="Run optimization", style="Accent.TButton", command=run)
     run_button.pack(side="right")
-    ttk.Button(result_toolbar, text="Plot settings…", command=plot_settings_dialog).pack(
-        side="right", padx=(8, 0)
-    )
-    export_menu = tk.Menu(root, tearoff=False)
-    export_menu.add_command(label="Export image…", command=image_export_dialog)
-    export_menu.add_command(label="Export results + graph", command=save)
-    export_menu.add_separator()
-
-    def analysis_export(kind, clinical=False):
-        view = result_holder.get("embedded_analysis")
-        if view is None:
-            messagebox.showinfo("Export", "Run optimization first.", parent=root)
-        elif kind == "tables":
-            view.export_tables()
-        elif clinical and not view.has_clinical():
-            messagebox.showinfo("Export", "No observed local control for this set.", parent=root)
-        else:
-            view.export_plot(clinical=clinical)
-
-    export_menu.add_command(label="Export tables…", command=lambda: analysis_export("tables"))
-    export_menu.add_command(label="Export dispersion plot…", command=lambda: analysis_export("plot"))
-    export_menu.add_command(label="Export clinical evaluation plot…",
-                            command=lambda: analysis_export("plot", clinical=True))
-    ttk.Menubutton(result_toolbar, text="Export", menu=export_menu).pack(side="right", padx=(8, 0))
     menubar = tk.Menu(root)
     root.configure(menu=menubar)
     file_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="File", menu=file_menu)
-    def save_current_plot():
-        if result_holder["result"] is None or file_menu.entrycget("Save plot…", "state") == "disabled":
+
+    def output_current_plot(printing=False):
+        result = result_holder["result"]
+        if result is None or workspace_tabs.select() != str(results_area):
             return
         if result_tabs.select() == str(plotbox):
-            image_export_dialog()
+            plot_output_dialog(root, "profile", result, {}, plot_settings_path, printing)
         else:
             view = result_holder.get("embedded_analysis")
             if view is not None:
-                view.save_plot()
+                view.output_plot(printing)
+
+    def save_current_plot():
+        output_current_plot()
 
     def print_current_plot():
-        if result_holder["result"] is None or file_menu.entrycget("Print plot…", "state") == "disabled":
-            return
-        if result_tabs.select() != str(plotbox):
-            view = result_holder.get("embedded_analysis")
-            if view is not None:
-                view.print_plot()
-            return
-        import tempfile
+        output_current_plot(printing=True)
 
-        try:
-            path = Path(tempfile.mkdtemp(prefix="rd-dq-print-")) / "optimization.pdf"
-            export_image(result_holder["result"], path)
-            open_print_preview(path)
-        except Exception as exc:
-            messagebox.showerror("Print plot", str(exc), parent=root)
+    def export_results():
+        view = result_holder.get("embedded_analysis")
+        if view is not None:
+            view.export_tables()
 
     file_menu.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_current_plot)
     file_menu.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_current_plot)
-    file_menu.add_separator()
-    file_menu.add_cascade(label="Export results", menu=export_menu)
+    file_menu.add_command(label="Export results…", command=export_results)
     file_menu.add_separator()
     file_menu.add_command(label="Exit", command=root.destroy)
+    export_button = ttk.Button(result_toolbar, text="Export results…", command=export_results)
+    export_button.pack(side="right", padx=(8, 0))
     set_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Prescriptions", menu=set_menu)
     set_menu.add_command(label="New prescriptions set", accelerator="Ctrl+N", command=edit_dialog)
     set_menu.add_command(label="Import prescriptions set…", accelerator="Ctrl+O", command=import_set_csv)
-    set_menu.add_command(label="Export prescriptions set…", command=export_set_csv)
+    set_menu.add_command(label="Export prescriptions set…", command=export_set)
     set_menu.add_separator()
     set_menu.add_command(label="Edit prescriptions set", command=edit_selected)
     set_menu.add_command(label="Delete prescriptions set", command=delete_selected)
     set_menu.add_separator()
     set_menu.add_command(label="Select all sets", command=lambda: set_all_checks(True))
     set_menu.add_command(label="Clear all sets", command=lambda: set_all_checks(False))
+    set_menu.add_separator()
+    set_menu.add_command(label="Save α/β", command=lambda: save_main_alpha_beta(focused.get()))
+    set_menu.add_command(label="Select all prescriptions", command=lambda: select_prescriptions(True, focused.get()))
+    set_menu.add_command(label="Clear all prescriptions", command=lambda: select_prescriptions(False, focused.get()))
+
+    def visible_analysis_command(command):
+        view = result_holder.get("embedded_analysis")
+        if view is not None and workspace_tabs.select() == str(results_area):
+            getattr(view, command)()
+
     analysis_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Analysis", menu=analysis_menu)
     analysis_menu.add_command(label="Run optimization", accelerator="Ctrl+R", command=run)
     analysis_menu.add_command(label="Analysis…", command=open_analysis)
+    analysis_menu.add_command(label="Apply reference EQD2",
+                              command=lambda: visible_analysis_command("apply_reference"))
+    analysis_menu.add_command(label="Run robustness",
+                              command=lambda: visible_analysis_command("run_robustness"))
     view_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="View", menu=view_menu)
-    view_menu.add_command(label="Plot settings…", command=plot_settings_dialog)
-    view_menu.add_separator()
     view_menu.add_command(label="Prescriptions", command=lambda: workspace_tabs.select(prescription_list))
     view_menu.add_command(label="Results", command=lambda: workspace_tabs.select(results_area))
     view_menu.add_separator()
@@ -4851,8 +5075,10 @@ def launch_gui(db_path=None):
 
     for label in ("Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness"):
         view_menu.add_command(label=label, command=lambda label=label: select_result_tab(label))
+    add_plot_view_options(view_menu)
     help_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Help", menu=help_menu)
+    help_menu.add_command(label="Manual", command=open_manual)
     help_menu.add_command(label="Parameter guide", command=lambda: messagebox.showinfo(
         "Optimization settings",
         "Bounds use sample EQD2 SD for SSE/SD optimization, or EQD2 range for range optimization.\n\n"

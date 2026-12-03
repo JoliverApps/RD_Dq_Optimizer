@@ -1189,7 +1189,15 @@ def check_gui(app, db_path, result):
                 assert saved["alpha_beta"] == 2.2 and len(saved["prescriptions"]) == original_count
                 export_path = Path(db_path).with_name("gui-export.csv")
                 filedialog.asksaveasfilename = lambda **_kwargs: str(export_path)
+                def dialog(title):
+                    return next(
+                        w
+                        for w in children(root)
+                        if isinstance(w, tk.Toplevel) and w.title() == title
+                    )
+
                 button("Export prescriptions set…").invoke()
+                button("Export…", dialog("Export prescriptions set")).invoke()
                 imported = app.read_prescriptions_set_csv(export_path)
                 assert len(imported["prescriptions"]) == original_count - 1
                 assert imported["alpha_beta"] == 2.2
@@ -1199,8 +1207,11 @@ def check_gui(app, db_path, result):
                 assert details is not None and details.winfo_exists(), (
                     "Analysis window did not open"
                 )
-                for text in ("Plot settings…", "Export image…"):
-                    button(text).invoke()
+                button("Save plot…").invoke()
+                profile_dialog = dialog("Save plot — Optimization profile")
+                profile_tabs = next(w for w in children(profile_dialog) if isinstance(w, ttk.Notebook))
+                assert profile_tabs.tab(profile_tabs.tabs()[0], "text") == "Type & resolution"
+                button("Cancel", profile_dialog).invoke()
                 root.setvar(ab_entry.cget("textvariable"), "2")
                 assert button("Analysis…").instate(["disabled"])
                 assert menu_state("Analysis…") == "disabled"
@@ -1219,13 +1230,6 @@ def check_gui(app, db_path, result):
                 for child in root.winfo_children():
                     if isinstance(child, tk.Toplevel):
                         child.destroy()
-
-                def dialog(title):
-                    return next(
-                        w
-                        for w in children(root)
-                        if isinstance(w, tk.Toplevel) and w.title() == title
-                    )
 
                 button("Edit prescriptions set").invoke()
                 editor = dialog("Edit prescriptions set")
@@ -1291,26 +1295,46 @@ def check_gui(app, db_path, result):
                 clinical_subtabs.select(clinical_subtabs.tabs()[1])
                 root.update()
                 assert not clinical_text.winfo_ismapped()
-                assert button("Export clinical evaluation plot…", analysis).winfo_ismapped()
                 assert menu_state("Save plot…", analysis) == "normal"
                 assert menu_state("Print plot…", analysis) == "normal"
-                save_path = Path(db_path).with_name("saved-clinical.pdf")
+                save_path = Path(db_path).with_name("saved-clinical.jpg")
                 filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
+
+                def output_field(output, label):
+                    caption = next(w for w in children(output)
+                                   if isinstance(w, ttk.Label) and w.cget("text") == label)
+                    return next(w for w in caption.master.winfo_children()
+                                if isinstance(w, (ttk.Entry, ttk.Combobox))
+                                and w.grid_info()["row"] == caption.grid_info()["row"])
+
                 button("Save plot…", analysis).invoke()
-                assert save_path.read_bytes().startswith(b"%PDF")
-                def choose_jpg(**kwargs):
-                    kwargs["typevariable"].set("JPG")
-                    return str(save_path)
-                filedialog.asksaveasfilename = choose_jpg
+                output = dialog("Save plot — Clinical evaluation")
+                assert not save_path.exists()
+                assert output_field(output, "Title").get() == "Local tumor control versus RD EQD2"
+                assert float(output_field(output, "Width (inches)").get()) == 10
+                output_field(output, "File type").set("JPG")
+                output_field(output, "Resolution (PPI)").delete(0, "end")
+                output_field(output, "Resolution (PPI)").insert(0, "96")
+                button("Save plot…", output).invoke()
+                assert save_path.read_bytes().startswith(b"\xff\xd8")
                 button("Save plot…", analysis).invoke()
-                assert save_path.with_suffix(".jpg").read_bytes().startswith(b"\xff\xd8")
-                with patch.object(app, "open_print_preview") as preview:
+                output = dialog("Save plot — Clinical evaluation")
+                assert output_field(output, "File type").get() == "JPG"
+                assert output_field(output, "Resolution (PPI)").get() == "96"
+                button("Factory defaults", output).invoke()
+                assert output_field(output, "File type").get() == "PDF"
+                assert output_field(output, "Resolution (PPI)").get() == "300"
+                button("Cancel", output).invoke()
+
+                def inspect_print(parent, path, title):
+                    assert title == "Clinical evaluation"
+                    assert Path(path).read_bytes().startswith(b"\x89PNG")
+
+                with patch.object(app, "open_system_print_dialog", side_effect=inspect_print) as printer:
                     button("Print plot…", analysis).invoke()
-                    assert preview.call_count == 1
-                    printed = Path(preview.call_args.args[0])
-                    assert printed.read_bytes().startswith(b"%PDF")
-                    printed.unlink()
-                    printed.parent.rmdir()
+                    assert not printer.called
+                    button("Print plot…", dialog("Print plot — Clinical evaluation")).invoke()
+                    assert printer.call_count == 1
                 clinical_subtabs.select(clinical_subtabs.tabs()[0])
                 root.update()
                 assert menu_state("Save plot…", analysis) == "disabled"
@@ -1341,17 +1365,15 @@ def check_gui(app, db_path, result):
                     )["sets"][0]
                 )["reference"]
                 assert abs(float(reference_entry.get()) - expected) < 1e-8
-                for owner, trigger, title in (
-                    (analysis, "Export clinical evaluation plot…", "Export clinical evaluation plot"),
-                    (analysis, "Export dispersion plot…", "Export dispersion plot"),
-                    (root, "Export image…", "Export plot image"),
-                ):
-                    button(trigger, owner).invoke()
-                    image_dialog = dialog(title)
-                    fmt = next(w for w in children(image_dialog) if isinstance(w, ttk.Combobox))
-                    assert tuple(fmt.cget("values")) == tuple(app.IMAGE_FORMATS)
-                    assert fmt.get() == "PDF"
-                    button("Cancel", image_dialog).invoke()
+                for owner in (analysis, root):
+                    menu, index = menu_item("Export results…", owner)
+                    menu.invoke(index)
+                    table_dialog = dialog("Export results")
+                    assert any(isinstance(w, ttk.Combobox) and "Excel" in w.cget("values")
+                               for w in children(table_dialog))
+                    assert not any("plot" in str(w.cget("text")).lower() for w in children(table_dialog)
+                                   if isinstance(w, ttk.Checkbutton))
+                    button("Cancel", table_dialog).invoke()
                 analysis.destroy()
 
                 # Reopening restores the explicit choice; returning to automatic uses 78 Gy.
@@ -1605,9 +1627,15 @@ def run_checks(report_path, include_gui=True):
             assert len(robustness["leave_one_out"]) == len(prostate["prescriptions"])
             for extension in app.IMAGE_FORMATS.values():
                 app.export_dispersion_plot(details, folder / ("dispersion" + extension), ppi=72)
-            for format_name in ("csv", "tsv", "json", "tex"):
+            for format_name in ("csv", "tsv", "json", "tex", "xlsx"):
                 paths = app.export_analysis_tables(details, folder / "tables", format=format_name)
                 assert paths and all(p.is_file() and p.stat().st_size for p in paths)
+                if format_name == "xlsx":
+                    from openpyxl import load_workbook
+
+                    workbook = load_workbook(paths[0], read_only=True)
+                    assert "prescriptions" in workbook.sheetnames and "clinical_evaluation" in workbook.sheetnames
+                    workbook.close()
             signatures = {
                 ".pdf": b"%PDF",
                 ".jpg": b"\xff\xd8",

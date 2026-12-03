@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="User manual for RD EQD2 Optimizer, a desktop tool for comparing radiotherapy fractionation schedules.">
+  <title>RD EQD2 Optimizer Manual</title>
+  <style>
+    :root { color-scheme: light; --ink: #182f39; --muted: #46606b; --accent: #116049; --line: #d5e3de; --paper: #fcfdfb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 1rem/1.6 system-ui, sans-serif; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .wrap { width: min(66rem, 92%); margin: 0 auto; }
+    header { padding: 3.5rem 0 3rem; background: #e8f3ec; border-bottom: 1px solid var(--line); }
+    header h1 { font-size: clamp(2.25rem, 6vw, 3.7rem); line-height: 1.12; letter-spacing: -.045em; margin: 0 0 .8rem; }
+    header p { max-width: 58ch; color: var(--muted); font-size: 1.15rem; }
+    .download { display: inline-block; padding: .65rem 1rem; border-radius: .35rem; color: #fff; background: #155843; font-weight: 650; text-decoration: none; }
+    main.wrap { display: grid; grid-template-columns: 13rem minmax(0,1fr); gap: 3rem; padding: 2.2rem 0 4rem; }
+    nav { align-self: start; position: sticky; top: 1.2rem; }
+    nav ul { padding: 0; list-style: none; }
+    nav a { display: inline-block; padding: .2rem 0; }
+    section + section { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1.4rem; }
+    h2 { margin: 0 0 .75rem; font-size: 1.7rem; }
+    p, li { max-width: 76ch; }
+    li + li { margin-top: .35rem; }
+    footer { border-top: 1px solid var(--line); padding: 1.2rem 0; }
+    footer a + a { margin-left: 1rem; }
+    @media (max-width: 720px) {
+      header { padding: 2.2rem 0; }
+      main.wrap { display: block; }
+      nav { position: static; margin-bottom: 1.8rem; }
+      nav ul { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
+      nav li + li { margin: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>RD EQD2 Optimizer Manual</h1>
+      <p>Compare radiotherapy prescriptions using the Resilience–Depletion model. At a fixed α/β, the optimizer fits the shoulder parameter Dq by minimizing dispersion in equivalent dose in 2 Gy fractions (EQD2).</p>
+      <a class="download" href="https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest">Download the desktop app</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <nav aria-label="Manual sections">
+      <ul>
+        <li><a href="#start">First optimization</a></li>
+        <li><a href="#prescriptions">Prescription sets</a></li>
+        <li><a href="#results">Read the results</a></li>
+        <li><a href="#plots">Save and print plots</a></li>
+        <li><a href="#export">Export data</a></li>
+        <li><a href="#reference">Further reference</a></li>
+      </ul>
+    </nav>
+    <article>
+      <section id="start">
+        <h2>First optimization</h2>
+        <p>Download the package for Windows x64, macOS Apple silicon, macOS Intel, or Linux x64. Open the Windows executable directly. Extract the macOS or Linux archive before launching the app.</p>
+        <ol>
+          <li>Check a set in the <strong>Prescription sets</strong> sidebar. The first launch selects the built-in prostate set.</li>
+          <li>Open the set’s tab in <strong>Prescriptions</strong>. Check at least two rows in the <strong>Optimize</strong> column and enter a positive α/β for the set.</li>
+          <li>Choose the q interval, step, and minimization criterion in <strong>Optimization settings</strong>. The default interval is −50 to +50 Gy with a 0.001 Gy step.</li>
+          <li>Click <strong>Run optimization</strong>. The app fits each checked set independently and opens <strong>Results</strong>.</li>
+        </ol>
+      </section>
+      <section id="prescriptions">
+        <h2>Prescription sets</h2>
+        <p>Choose <strong>New set</strong>, <strong>Edit set</strong>, or <strong>Import…</strong>. Give each prescription a unique name within the set, a positive total dose in Gy, and a positive integer fraction count. Enter reported local control as a percentage from 0 to 100 wherever available. A blank value represents an unknown outcome.</p>
+        <p>Select a reference row to use its fitted RD EQD2 as a line on the dispersion plot. The automatic selection uses the first prescription at 2 Gy per fraction. <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/samples/prostate.csv">View the example CSV</a>.</p>
+      </section>
+      <section id="results">
+        <h2>Read the results</h2>
+        <ul>
+          <li><strong>Optimization profile</strong> plots the objective across q and marks the minimizing Dq. A boundary result places the minimum at an endpoint of your search.</li>
+          <li><strong>EQD2 dispersion</strong> compares RD and LQ EQD2 across doses per fraction.</li>
+          <li><strong>Clinical evaluation</strong> pairs each checked prescription’s fitted RD EQD2 with its recorded local control. Use <strong>Analysis</strong> for the summaries and <strong>Plot</strong> for the points, trend, and fitted beta curve where available.</li>
+          <li><strong>Robustness</strong> refits at several α/β inputs and after omitting individual prescriptions. Leave-one-out analysis requires at least three prescriptions.</li>
+        </ul>
+        <p>Use <strong>Optimized set</strong> to switch analyses. <strong>Analysis…</strong> also opens prescription values and summary tables in a separate window.</p>
+      </section>
+      <section id="plots">
+        <h2>Save and print plots</h2>
+        <p>Display the plot in either window and choose <strong>File → Save plot…</strong> or <strong>File → Print plot…</strong>. For clinical results, select the <strong>Plot</strong> subtab first. Configure the visible plot in the settings window. <strong>Type &amp; resolution</strong> is the first tab, followed by title and axis, typography, and appearance options.</p>
+        <p>Save as PDF, JPG, PNG, EPS, or SVG. For printing, confirm the plot settings to open the operating system’s print dialog. The app remembers output settings for each plot type. <strong>Factory defaults</strong> loads the original settings.</p>
+      </section>
+      <section id="export">
+        <h2>Export data</h2>
+        <p>Choose <strong>File → Export results…</strong> in either window. Select CSV, Excel, TSV, JSON, or LaTeX, then choose the current set or all optimized sets. The optimization grid and robustness results are optional. Use <strong>Prescriptions → Export prescriptions set…</strong> for the checked rows in the viewed set. Choose CSV if you plan to import those rows again.</p>
+      </section>
+      <section id="reference">
+        <h2>Further reference</h2>
+        <ul>
+          <li><a href="https://github.com/JoliverApps/RD_Dq_Optimizer#run-in-batch-mode">Python installation and batch commands</a></li>
+          <li><a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MATHEMATICS.md">Model equations and analysis methods</a></li>
+        </ul>
+      </section>
+    </article>
+  </main>
+  <footer><div class="wrap">
+    <a href="https://github.com/JoliverApps/RD_Dq_Optimizer">Source repository</a>
+    <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/releases">Desktop releases</a>
+  </div></footer>
+</body>
+</html>

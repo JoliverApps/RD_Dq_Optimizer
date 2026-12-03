@@ -67,7 +67,7 @@ Use **Import…** to open a CSV in the editor and review it before saving. Start
 | `is_reference` | No | Use `1` for the reference row and `0` or blank for the other rows. |
 | `local_control_pct` | No | Observed local tumor control percentage. Enter `97.5` for 97.5% and leave unknown outcomes blank. |
 
-Each UTF-8 file holds one set with at least two prescriptions. If you repeat the set name or α/β across rows, use the same value throughout. **Export…** writes the checked prescriptions in the viewed set with its current α/β and any recorded outcomes. Keep the reference row checked to include its reference marker in the CSV.
+Each UTF-8 file holds one set with at least two prescriptions. If you repeat the set name or α/β across rows, use the same value throughout. **Export…** writes the checked prescriptions in the viewed set with its current α/β and any recorded outcomes. Choose CSV for a file you can import into the app. Keep the reference row checked to include its reference marker in the CSV.
 
 ## Optimization settings
 
@@ -114,19 +114,13 @@ For sets with at least three checked prescriptions, **Leave-one-out** refits Dq 
 
 ## Save, print, and export
 
-Select a plot and choose **File → Save plot…** (**Ctrl+S**) to save it in PDF, JPG, PNG, EPS, or SVG. **File → Print plot…** (**Ctrl+P**) opens a PDF in the system viewer. Use that viewer's Print command to choose a printer and page settings. For clinical results, select the **Plot** subtab before saving or printing.
+In either window, display a plot and choose **File → Save plot…** (**Ctrl+S**) or **File → Print plot…** (**Ctrl+P**). To work with the clinical figure, select **Clinical evaluation → Plot**. Both commands are disabled when the current view contains no plot.
 
-The main window lists these additional commands under **File → Export results**. The separate analysis window also offers the analysis exports.
+The first tab, **Type & resolution**, sets the output format, resolution, and dimensions. The other tabs control the title and axes, typography, and appearance. Saving opens the file chooser after you confirm these settings. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
 
-| Command | Output |
-| --- | --- |
-| **Export results + graph** | `grid_results.csv`, `optimal_schedules.csv`, and the optimization profile as `range.png`. |
-| **Export image…** | The optimization profile with a selectable format and resolution. |
-| **Export dispersion plot…** | EQD2 dispersion for the current optimized set. |
-| **Export clinical evaluation plot…** | Local control versus RD EQD2 for the current optimized set with recorded outcomes. |
-| **Export tables…** | CSV, TSV, LaTeX, or JSON analysis tables for the current set or all optimized sets, with optional robustness results and dispersion plots. |
+**File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
-Use **Plot settings…** to change the optimization profile's labels, axes, typography, and styling. In image export dialogs, PPI controls raster resolution. PDF, EPS, and SVG preserve vector lines and text.
+[Online manual](https://joliverapps.github.io/RD_Dq_Optimizer/)
 
 ## Run in batch mode
 
@@ -149,7 +143,7 @@ The default data folder is `%USERPROFILE%\.rd_dq_optimizer` on Windows and `~/.r
 | File | Contents |
 | --- | --- |
 | `prescriptions.sqlite3` | Saved prescriptions, α/β inputs, reference choices, and local control values |
-| `plot_settings.json` | Saved optimization profile settings |
+| `plot_settings.json` | Saved output settings for each plot |
 | `application.log` | Output from windowed builds that lack a console |
 
 Close the app before copying `prescriptions.sqlite3` as a backup. Use `--db` or set `RD_DQ_DB_PATH` to open a different prescription database.
