@@ -567,24 +567,19 @@ def check_plot_presentation(app, detail):
         "sets": curves, "method": "sse", "plot_settings": {"bold_title": True},
     })
     fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
     legend = ax.get_legend()
     entries = [text.get_text() for text in legend.get_texts()]
-    labels = [text for text in ax.texts if text.get_gid() == "dq-label"]
-    assert len(entries) == 4 and len(labels) == len(curves)
+    assert len(entries) == 4 and not ax.texts
+    assert sum(line.get_marker() == "o" for line in ax.lines) == len(curves)
     assert ax.title.get_fontweight() == "bold" and ax.xaxis.label.get_fontweight() == "normal"
-    bounds = ax.get_window_extent(renderer)
-    legend_bounds = legend.get_window_extent(renderer)
-    for index, (curve, label) in enumerate(zip(curves, labels)):
+    for index, curve in enumerate(curves):
         result = curve["result"]
         minimum = result["idx"]
         assert entries[2 * index].startswith(curve["name"])
         assert sum(curve["name"] in entry for entry in entries) == 1
-        assert "SSE min" in entries[2 * index + 1] and "SD bounds" in entries[2 * index + 1]
-        assert label.xy == (result["q"][minimum], result["sse"][minimum])
-        box = label.get_bbox_patch().get_window_extent(renderer)
-        assert bounds.contains(box.x0, box.y0) and bounds.contains(box.x1, box.y1)
-        assert not box.overlaps(legend_bounds)
+        statistics = entries[2 * index + 1]
+        assert "SSE min" in statistics and "SD bounds" in statistics
+        assert f"{result['q'][minimum]:.4f} Gy" in statistics
 
     for kind, data, draw, display in (
         ("dispersion", detail, app.draw_dispersion_plot, dict(show_lq=True, show_ci=True)),
@@ -597,10 +592,37 @@ def check_plot_presentation(app, detail):
         ax = fig.axes[0]
         assert fig.texts[0].get_fontweight() == "normal"
         assert ax.xaxis.label.get_fontweight() == ax.yaxis.label.get_fontweight() == "bold"
+        assert "subtitle" not in defaults and not ax.get_title()
         if kind == "dispersion":
-            assert "subtitle" not in defaults and not ax.get_title()
             stats = next(text.get_text() for text in ax.texts if text.get_text().startswith("RD statistics"))
             assert r"$\alpha/\beta$" in stats and r"$D_q$" in stats
+
+
+def check_complete_report(app, folder):
+    from docx import Document
+
+    rows = [("Reference", 78, 39, 0), ("Conventional", 79.2, 44),
+            ("Hypofractionated", 70, 28, 99.4), ("SBRT", 38, 4)]
+    result = app.analyze(1.5, -5, 9, .1, rows)
+    detail = app.build_analysis({"name": "Report & example", "result": result})
+    word = app.export_complete_report(detail, folder / "report.docx", "Word")
+    document = Document(word)
+    text = "\n".join(p.text for p in document.paragraphs)
+    assert "among which 2 had a recorded local tumor control rate" in text
+    assert "Clinical Evaluation" in text and "Beta distribution" not in text
+    assert len(document.tables) == 4 and len(document.inline_shapes) == 3
+    assert document.tables[2].cell(3, 0).text == "Hypofractionated"
+    pdf = app.export_complete_report(detail, folder / "report.pdf", "PDF", [1, 2])
+    assert pdf.read_bytes().startswith(b"%PDF") and pdf.stat().st_size > 10000
+    tex = app.export_complete_report(detail, folder, "LaTeX")
+    content = tex.read_text(encoding="utf-8")
+    assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
+    assert set(p.name for p in tex.parent.iterdir()) == {
+        "results.tex", "profile.pdf", "dispersion.pdf", "clinical.pdf",
+    }
+    assert all((tex.parent / name).read_bytes().startswith(b"%PDF")
+               for name in ("profile.pdf", "dispersion.pdf", "clinical.pdf"))
+    assert detail["robustness"] is None
 
 
 def check_clinical_evaluation(app, folder):
@@ -756,7 +778,7 @@ def check_calculation_progress(app):
         lambda: app.analyze(1.5, -50, 50, .001, rows,
                             progress=cancel_when("Evaluating candidate doses")),
         lambda: app.build_analysis({"name": "Cancelled", "result": actual},
-                                   progress=cancel_when("Fitting beta regression")),
+                                   progress=cancel_when("Fitting the beta distribution")),
     ):
         try:
             calculate()
@@ -1347,7 +1369,7 @@ def check_gui(app, db_path, result):
                 clinical_text = next(w for w in clinical_widgets if isinstance(w, tk.Text))
                 assert "Observed prescriptions: 6" in clinical_text.get("1.0", "end")
                 assert "Mean local control" in clinical_text.get("1.0", "end")
-                assert "Beta regression" in clinical_text.get("1.0", "end")
+                assert "Beta distribution fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
                     "Analysis", "Plot"
@@ -1379,7 +1401,14 @@ def check_gui(app, db_path, result):
                 output_field(output, "File type").set("JPG")
                 output_field(output, "Resolution (PPI)").delete(0, "end")
                 output_field(output, "Resolution (PPI)").insert(0, "96")
-                button("Save plot…", output).invoke()
+                button("Preview…", output).invoke()
+                preview_dialog = dialog("Plot preview — Clinical evaluation")
+                assert not save_path.exists()
+                assert any(w.cget("image") for w in children(preview_dialog) if isinstance(w, ttk.Label))
+                button("Back to settings", preview_dialog).invoke()
+                assert output_field(output, "Resolution (PPI)").get() == "96"
+                button("Preview…", output).invoke()
+                button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
                 assert save_path.read_bytes().startswith(b"\xff\xd8")
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — Clinical evaluation")
@@ -1437,7 +1466,11 @@ def check_gui(app, db_path, result):
                                for w in children(table_dialog))
                     assert not any("plot" in str(w.cget("text")).lower() for w in children(table_dialog)
                                    if isinstance(w, ttk.Checkbutton))
-                    button("Cancel", table_dialog).invoke()
+                    button("Complete report…", table_dialog).invoke()
+                    report_dialog = dialog("Complete report")
+                    formats = next(w for w in children(report_dialog) if isinstance(w, ttk.Combobox))
+                    assert tuple(formats.cget("values")) == ("Word", "PDF", "LaTeX")
+                    button("Cancel", report_dialog).invoke()
                 analysis.destroy()
 
                 # Reopening restores the explicit choice; returning to automatic uses 78 Gy.
@@ -1688,7 +1721,9 @@ def run_checks(report_path, include_gui=True):
             check_prescription_plot_labels(app, details)
             passed("Prescription point labels stay inside dispersion and clinical plots")
             check_plot_presentation(app, details)
-            passed("Plot typography, legend statistics, and in-plot Dq labels")
+            passed("Plot typography and Dq in the legend statistics")
+            check_complete_report(app, folder)
+            passed("Complete Word, PDF, and LaTeX reports with calculated robustness")
             robustness = app.run_robustness(details)
             assert len(robustness["leave_one_out"]) == len(prostate["prescriptions"])
             for extension in app.IMAGE_FORMATS.values():

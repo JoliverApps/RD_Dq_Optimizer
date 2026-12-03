@@ -4,6 +4,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 root = Path(SPECPATH)
 configuration = os.environ.get('RD_BUILD_CONFIGURATION', 'Release')
 debug_build = configuration == 'Debug'
@@ -15,7 +17,7 @@ a = Analysis(
     [str(root / 'src' / 'main.py')],
     pathex=[str(root), str(root / 'src')],
     binaries=[],
-    datas=[(str(root / 'LICENSE'), '.')],
+    datas=[(str(root / 'LICENSE'), '.')] + collect_data_files('docx', includes=['templates/*.docx']),
     hiddenimports=[
         'PIL._tkinter_finder',
         'matplotlib.backends.backend_tkagg',

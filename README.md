@@ -104,7 +104,7 @@ Open **Clinical evaluation → Analysis** for the number of observations, means,
 
 When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points. The summary reports RD enclosing area as a percentage of LQ enclosing area where the ratio is defined, using the same observed prescriptions on both scales. [Cluster rule and area calculation](MATHEMATICS.md#enclosing-rectangles-and-clusters)
 
-**Beta mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% beta interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. When a beta fit is unavailable, the analysis gives its status and the observed results remain available. [Beta regression details](MATHEMATICS.md#beta-regression)
+**Beta distribution mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% beta distribution interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. The analysis also reports the fit status. [Beta distribution model](MATHEMATICS.md#beta-regression)
 
 ### Robustness
 
@@ -116,11 +116,13 @@ For sets with at least three checked prescriptions, **Leave-one-out** refits Dq 
 
 In either window, display a plot and choose **File → Save plot…** (**Ctrl+S**) or **File → Print plot…** (**Ctrl+P**). To work with the clinical figure, select **Clinical evaluation → Plot**. Both commands are disabled when the current view contains no plot.
 
-The first tab, **Type & resolution**, sets the output format, resolution, and dimensions. The other tabs control the title and axes, typography, and appearance. Saving opens the file chooser after you confirm these settings. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
+The first tab, **Type & resolution**, sets the output format, resolution, and dimensions. The other tabs control the title and axes, typography, and appearance. Choose **Preview…** to inspect the figure, then **Save plot…** to choose a filename. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
 
-In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists each curve’s statistics below its name in the legend and labels Dq beside the corresponding minimum. The dispersion plot shows α/β and Dq in the RD statistics.
+In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot shows α/β and Dq in the RD statistics.
 
 **File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
+
+Choose **File → Complete report…** or the **Complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 when available. Word and PDF embed the figures. LaTeX creates a subfolder containing `results.tex` and its vector PDF figures.
 
 [Online manual](https://joliverapps.github.io/RD_Dq_Optimizer/)
 

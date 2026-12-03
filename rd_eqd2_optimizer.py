@@ -700,7 +700,6 @@ DEFAULT_PLOT_SETTINGS = {
     "tick_font": 9.0,
     "legend_font": 8.5,
     "summary_font": 8.2,
-    "dq_font": 9.0,
     "line_width": 2.0,
     "minimum_size": 5.0,
     "bounds_alpha": 0.12,
@@ -763,7 +762,6 @@ def normalized_plot_settings(values=None):
         ("tick_font", 5, 25),
         ("legend_font", 5, 25),
         ("summary_font", 5, 25),
-        ("dq_font", 5, 25),
         ("line_width", 0.2, 8),
         ("minimum_size", 1, 18),
         ("bounds_width", 0.2, 5),
@@ -1490,7 +1488,6 @@ def draw_range_plot(ax, result):
     palette = [first_color] + [color for color in cycle if to_rgba(color) != to_rgba(first_color)]
     legend_handles = []
     summary_entries = []
-    minima = []
     with rc_context({"font.family": settings["font_family"]}):
         for pos, dataset in enumerate(datasets):
             r = dataset["result"]
@@ -1528,7 +1525,6 @@ def draw_range_plot(ax, result):
                     markersize=settings["minimum_size"],
                     color=color,
                 )
-                minima.append((r"$D_q$" + f" = {dq:.4f} Gy", dq, float(values[i]), color))
             bound_label = (
                 f"{r['bound_pct']:g}% {'range' if r['profile_measure'] == 'range' else 'SD'} bounds"
             )
@@ -1556,6 +1552,7 @@ def draw_range_plot(ax, result):
                     else "Outside search interval"
                 )
                 legend_handles.append(Line2D([], [], linestyle="None", marker="None", label=(
+                    rf"$D_q$ = {dq:.4f} Gy" + "\n"
                     f"{objective_label} min = {values[i]:.3f}{objective_unit}\n"
                     f"{bound_label}: {interval}"
                 )))
@@ -1620,13 +1617,6 @@ def draw_range_plot(ax, result):
             )
             for index in summary_entries:
                 legend.get_texts()[index].set_fontsize(settings["summary_font"])
-        x0, x1 = ax.get_xlim()
-        y0, y1 = ax.get_ylim()
-        _label_plot_points(
-            ax, (point for point in minima if x0 <= point[1] <= x1 and y0 <= point[2] <= y1),
-            fontsize=settings["dq_font"], gid="dq-label", marker_radius=settings["minimum_size"] / 2,
-            merge_coincident=False,
-        )
 
 
 # Detailed post-optimization analysis, shared by the GUI and exports.
@@ -1694,7 +1684,7 @@ def _distribution(values, doses):
     }
 
 
-def build_analysis(dataset, progress=None):
+def build_analysis(dataset, progress=None, *, include_clinical=True):
     """Calculate per-prescription BED, EQD2, and descriptive statistics."""
     _report_progress(progress, 0, "Calculating prescription values")
     r = dataset["result"]
@@ -1766,8 +1756,9 @@ def build_analysis(dataset, progress=None):
         "source_result": r,
         "robustness": None,
     }
-    analysis["clinical"] = clinical_evaluation(analysis, _progress_span(progress, .3, 1))
-    _report_progress(progress, 1, "Clinical evaluation complete")
+    analysis["clinical"] = (clinical_evaluation(analysis, _progress_span(progress, .3, 1))
+                            if include_clinical else None)
+    _report_progress(progress, 1, "Analysis complete")
     return analysis
 
 
@@ -1829,12 +1820,12 @@ def _fit_control_beta(eqd2, control, varying_dose, progress=None):
     n = len(control)
     if n < (4 if varying_dose else 3):
         return None, (
-            "Beta regression requires at least four outcomes with varying EQD2, "
+            "Regression with a beta distribution requires at least four outcomes with varying EQD2, "
             "or three for a constant-EQD2 fit."
         )
     y = control / 100
     if np.ptp(y) <= 1e-12:
-        return None, "A beta fit requires variation in observed local control."
+        return None, "Fitting a beta distribution requires variation in observed local control."
     from scipy.optimize import minimize
     from scipy.special import betaln, digamma, expit
 
@@ -1851,7 +1842,7 @@ def _fit_control_beta(eqd2, control, varying_dose, progress=None):
     logit_y = log_y - log_one_minus_y
 
     def objective(params):
-        _report_progress(progress, 0, "Fitting beta regression")
+        _report_progress(progress, 0, "Fitting the beta distribution")
         logit_mean = design @ params[:-1]
         mean, complement = expit(logit_mean), expit(-logit_mean)
         phi = np.exp(params[-1])
@@ -1876,11 +1867,11 @@ def _fit_control_beta(eqd2, control, varying_dose, progress=None):
         bounds=bounds,
         options={"gtol": 1e-7, "ftol": 1e-12},
     )
-    _report_progress(progress, 1, "Beta regression evaluated")
+    _report_progress(progress, 1, "Beta distribution fit evaluated")
     if not fit.success or not np.isfinite(fit.fun) or any(
         value - lo < 1e-4 or hi - value < 1e-4 for value, (lo, hi) in zip(fit.x, bounds)
     ):
-        return None, "The outcomes do not support a stable beta fit."
+        return None, "The outcomes do not support a stable beta distribution fit."
     return {
         "center_Gy": center,
         "intercept": float(fit.x[0]),
@@ -1951,7 +1942,7 @@ def clinical_evaluation(analysis, progress=None):
                                              _progress_span(progress, .60, .98))
     except (ArithmeticError, ImportError, RuntimeError, ValueError) as exc:
         # The optional beta fit must not discard the calibration or observed outcomes.
-        beta, beta_status = None, f"Beta regression could not be calculated. {exc}"
+        beta, beta_status = None, f"A beta distribution could not be fitted. {exc}"
     _report_progress(progress, 1, "Clinical evaluation complete")
     return {
         "name": analysis["name"],
@@ -2009,7 +2000,7 @@ def clinical_beta_summary(clinical):
     summary = (
         f"{slope} · Precision {fit['precision']:.4g}\n"
         f"At {fit['center_Gy']:.2f} Gy, fitted mean {mean:.2f}% and "
-        f"central 95% beta interval {low:.2f}–{high:.2f}%."
+        f"central 95% beta distribution interval {low:.2f}–{high:.2f}%."
     )
     if fit["adjusted_endpoints"]:
         summary += (
@@ -2100,7 +2091,7 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
             )
             detail = build_analysis({"name": a["name"], "result": fitted},
                                      _progress_span(progress, (omitted + .8) / tasks,
-                                                    (omitted + 1) / tasks))
+                                                    (omitted + 1) / tasks), include_clinical=False)
             dq = detail["D_q"]
             name, total, n = rows[omitted].schedule_key
             e = float(evaluate(a["input_alpha_beta"], np.array([dq]), rows)[0, omitted])
@@ -2123,7 +2114,8 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
                           progress=_progress_span(progress, task / tasks, (task + .8) / tasks,
                                                   f"α/β sensitivity {index + 1} of {len(sensitivity_values)}"))
         detail = build_analysis({"name": a["name"], "result": fitted},
-                                 _progress_span(progress, (task + .8) / tasks, (task + 1) / tasks))
+                                 _progress_span(progress, (task + .8) / tasks, (task + 1) / tasks),
+                                 include_clinical=False)
         sensitivity.append(
             {
                 "alpha_beta_Gy": ab,
@@ -2252,7 +2244,7 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
     clinical = a.get("clinical")
     if clinical:
         rows = clinical_basic_summary(clinical)
-        rows.append(("Beta regression", clinical_beta_summary(clinical)))
+        rows.append(("Beta distribution fit", clinical_beta_summary(clinical)))
         tables["clinical_evaluation"] = [{"metric": key, "value": value} for key, value in rows]
     if a["robustness"]:
         tables.update({k: v for k, v in a["robustness"].items() if isinstance(v, list)})
@@ -2348,8 +2340,338 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
     return written
 
 
-def _label_plot_points(ax, points, *, fontsize=8, gid="prescription-label",
-                       marker_radius=4, merge_coincident=True):
+REPORT_FORMATS = {"Word": ".docx", "PDF": ".pdf", "LaTeX": ".tex"}
+
+
+def _report_number(value, digits=2, *, signed=False):
+    if value is None or not math.isfinite(value):
+        return "N/A"
+    return f"{value:{'+' if signed else ''}.{digits}f}"
+
+
+def _results_report_blocks(detail, figures):
+    """Assemble the manuscript-style Results section for each output format."""
+    from statistics import mean, stdev
+
+    rows = detail["prescriptions"]
+    rd = detail["models"]["RD"]
+    n = len(rows)
+    m = sum(row["local_control_pct"] is not None for row in rows)
+    doses = [row["d_Gy"] for row in rows]
+    beds = [row["RD_BED_Gy"] for row in rows]
+    number = _report_number
+    blocks = [
+        ("title", "Results"),
+        ("heading", "Selected Prescription Set"),
+        ("text", f"{n} prescriptions were selected for {detail['name']}, among which {m} "
+         f"had a recorded local tumor control rate. Doses per fraction ranged from "
+         f"{min(doses):.2f} to {max(doses):.2f} Gy."),
+        ("heading", "Determination of Dq and EQD2 Agreement"),
+        ("table", "Selected prescriptions and their RD-derived EQD2 and BED.",
+         ("Prescription", "D (Gy)", "n", "d (Gy)", "RD EQD2 (Gy)", "RD BED (Gy)"),
+         [(p["prescription"], number(p["D_Gy"]), str(p["n"]), number(p["d_Gy"]),
+           number(p["RD_EQD2_Gy"]), number(p["RD_BED_Gy"])) for p in rows]
+         + [("Mean ± SD", "", "", "", f"{rd['mean']:.2f} ± {rd['SD']:.2f}",
+             f"{mean(beds):.2f} ± {stdev(beds):.2f}")]),
+    ]
+    result = detail["source_result"]
+    metric, criterion = {
+        "sse": ("sse", "sum of squared deviations (SSE)"),
+        "sd": ("sample_sd", "sample standard deviation"),
+        "range": ("spread", "range"),
+    }[detail["method"]]
+    objective_unit = "Gy²" if metric == "sse" else "Gy"
+    boundary_note = " The minimum was at a search endpoint." if detail["boundary"] else ""
+    descriptors = (f"The RD descriptors were r = {detail['r']:.4f} and s = {detail['s']:.4f} Gy⁻¹."
+                   if detail["s"] is not None else f"The RD resilience was r = {detail['r']:.4f}.")
+    blocks.append(("text",
+        f"At an input α/β of {detail['input_alpha_beta']:g} Gy, minimizing the {criterion} of RD EQD2 "
+        f"yielded Dq = {detail['D_q']:.4f} Gy at α/β = {detail['alpha_beta']:g} Gy, with a minimum "
+        f"of {result[metric][result['idx']]:.4f} {objective_unit}. "
+        f"{descriptors} "
+        f"The mean EQD2 was {rd['mean']:.2f} Gy, with a sample SD of {rd['SD']:.2f} Gy and "
+        f"an RSD of {rd['RSD']:.2f}%. Individual EQD2 values ranged from {rd['minimum']:.2f} "
+        f"to {rd['maximum']:.2f} Gy.{boundary_note}"))
+    blocks.append(("figure", figures["dispersion"],
+        "EQD2 versus dose per fraction. Blue circles show RD values and the shaded band "
+        "shows the RD mean ± one sample SD."
+        + (" Orange squares show LQ values." if detail["models"]["LQ"]["mean"] is not None else "")
+        + (" The gold line marks the selected reference." if detail["reference"] is not None else "")))
+    if rd["slope"] is not None:
+        blocks.append(("text",
+            f"The least-squares linear trend was EQD2(d) = {rd['intercept']:.4f} "
+            f"{number(rd['slope'], 5, signed=True)} d. The absolute excursion across the "
+            f"fractionation range was {rd['delta_trend']:.3f} Gy, corresponding to η = {rd['eta']:.3f}%."))
+    blocks.append(("table", "RD descriptors and EQD2 distribution.", ("Quantity", "Value"), [
+        ("Number of prescriptions", str(n)), ("Dq (Gy)", number(detail["D_q"], 4)),
+        ("Resilience r", number(detail["r"], 4)), ("Sensitization rate s (Gy⁻¹)", number(detail["s"], 4)),
+        (f"Minimum objective ({objective_unit})", number(result[metric][result["idx"]], 4)),
+        ("Mean EQD2 (Gy)", number(rd["mean"])), ("Sample SD (Gy)", number(rd["SD"])),
+        ("RSD (%)", number(rd["RSD"])), ("Minimum EQD2 (Gy)", number(rd["minimum"])),
+        ("Maximum EQD2 (Gy)", number(rd["maximum"])), ("Full EQD2 range (Gy)", number(rd["full_range"])),
+        ("Linear EQD2 slope", number(rd["slope"], 5, signed=True)),
+        ("Absolute trend excursion (Gy)", number(rd["delta_trend"], 3)), ("η (%)", number(rd["eta"], 3)),
+    ]))
+    blocks.append(("heading", "Descriptor Robustness"))
+    lower, upper = detail["bounds"]
+    measure = "sample SD" if detail["profile_measure"] == "sd" else "EQD2 range"
+    if lower is not None and upper is not None:
+        blocks.append(("text",
+            f"The interval in which {measure} remained within {detail['bound_pct']:g}% "
+            f"of its minimum was {lower:.3f}–{upper:.3f} Gy."))
+    else:
+        limits = ", ".join(f"{side} {value:.3f} Gy" for side, value in
+                           (("lower", lower), ("upper", upper)) if value is not None)
+        sentence = f"The {detail['bound_pct']:g}% {measure} profile had a bound at {limits}." if limits else ""
+        blocks.append(("text", f"At least one {measure} profile bound was outside the search interval."
+                       + (f" {sentence}" if sentence else "")))
+    blocks.append(("figure", figures["profile"],
+        "Optimization profile of RD-derived EQD2 dispersion across candidate q values. "
+        "The marker identifies the minimum and the shading shows the profile bounds when both are available."))
+    robust = detail["robustness"]
+    held_out = robust["leave_one_out"]
+    if held_out:
+        omitted = min(held_out, key=lambda row: row["D_q_Gy"])
+        highest = max(held_out, key=lambda row: row["D_q_Gy"])
+        blocks.extend([
+            ("text", f"Leave-one-out fits gave Dq values from {omitted['D_q_Gy']:.4f} Gy "
+             f"when omitting {omitted['omitted_prescription']} to {highest['D_q_Gy']:.4f} Gy "
+             f"when omitting {highest['omitted_prescription']}. The held-out EQD2 RMSE was "
+             f"{number(robust['held_out_RMSE_Gy'])} Gy."),
+            ("table", "Leave-one-out recalibration. The deviation is the omitted prescription's "
+             "EQD2 minus the mean of the retained prescriptions at the recalibrated Dq.",
+             ("Omitted prescription", "Dq (Gy)", "RSD (%)", "η (%)", "Held-out deviation (Gy)"),
+             [(row["omitted_prescription"], number(row["D_q_Gy"], 4), number(row["RSD_percent"]),
+               number(row["eta_percent"], 3), number(row["held_out_deviation_Gy"], signed=True))
+              for row in held_out]),
+        ])
+    else:
+        blocks.append(("text", "Leave-one-out recalibration requires at least three prescriptions."))
+    blocks.append(("table", "Sensitivity to the input α/β.",
+        ("Input α/β (Gy)", "Dq (Gy)", "Mean EQD2 (Gy)", "RSD (%)", "η (%)"),
+        [(number(row["alpha_beta_Gy"]), number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
+          number(row["RSD_percent"]), number(row["eta_percent"], 3))
+         for row in robust["alpha_beta_sensitivity"]]))
+    if robust["horizontal_trend"]:
+        flat = robust["horizontal_trend"]
+        blocks.append(("text", f"Minimizing the absolute EQD2 trend slope gave "
+                       f"Dq = {flat['q_flat_Gy']:.4f} Gy with a sample SD of {flat['SD_Gy']:.2f} Gy."))
+    blocks.append(("heading", "Clinical Evaluation"))
+    if "clinical" in figures:
+        blocks.append(("figure", figures["clinical"],
+            "Observed local tumor control versus RD-derived EQD2. Each circle represents one "
+            "prescription with a recorded rate. Labels give total dose in Gy and number of fractions."))
+    else:
+        blocks.append(("text", "The selected prescriptions have no recorded local tumor control rates."))
+    return blocks
+
+
+def _report_column_widths(count):
+    return {
+        2: (.67, .33),
+        5: (.34, .14, .14, .14, .24),
+        6: (.33, .10, .08, .10, .19, .20),
+    }[count]
+
+
+def _write_report_latex(path, blocks):
+    lines = [
+        r"\documentclass[11pt]{article}", r"\usepackage[T1]{fontenc}",
+        r"\usepackage[margin=1in]{geometry}", r"\usepackage{array,float,graphicx,longtable}",
+        r"\begin{document}",
+    ]
+    for kind, *fields in blocks:
+        if kind in ("title", "heading"):
+            command = "section" if kind == "title" else "subsection"
+            lines.append(f"\\{command}{{{_latex_escape(fields[0])}}}")
+        elif kind == "text":
+            lines.append(_latex_escape(fields[0]))
+        elif kind == "figure":
+            figure, caption = fields
+            lines.extend([r"\begin{figure}[H]", r"\centering",
+                          rf"\includegraphics[width=\linewidth]{{{figure.name}}}",
+                          rf"\caption{{{_latex_escape(caption)}}}", r"\end{figure}"])
+        else:
+            caption, headings, rows = fields
+            first, *other = _report_column_widths(len(headings))
+            columns = fr"@{{}}>{{\raggedright\arraybackslash}}p{{{first * .91:.3f}\linewidth}}" + "".join(
+                fr">{{\centering\arraybackslash}}p{{{width * .91:.3f}\linewidth}}" for width in other
+            ) + "@{}"
+            header = " & ".join(rf"\textbf{{{_latex_escape(label)}}}" for label in headings) + r" \\"
+            lines.extend([r"\begingroup", r"\small", r"\setlength{\tabcolsep}{4pt}",
+                          rf"\begin{{longtable}}{{{columns}}}", rf"\caption{{{_latex_escape(caption)}}}\\",
+                          r"\hline", header, r"\hline", r"\endfirsthead", r"\hline", header,
+                          r"\hline", r"\endhead"])
+            lines.extend(" & ".join(_latex_escape(value) for value in row) + r" \\" for row in rows)
+            lines.extend([r"\hline", r"\end{longtable}", r"\endgroup"])
+        lines.append("")
+    path.write_text("\n".join([*lines, r"\end{document}", ""]), encoding="utf-8")
+
+
+def _number_report_captions(blocks):
+    numbers = {"figure": 0, "table": 0}
+    for kind, *fields in blocks:
+        if kind in numbers:
+            numbers[kind] += 1
+            index = 1 if kind == "figure" else 0
+            fields[index] = f"{kind.title()} {numbers[kind]}. {fields[index]}"
+        yield kind, fields
+
+
+def _write_report_word(path, blocks):
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.shared import Inches, Pt
+    from PIL import Image
+
+    document = Document()
+    section = document.sections[0]
+    section.left_margin = section.right_margin = Inches(0.85)
+    document.styles["Normal"].font.size = Pt(10.5)
+    for kind, fields in _number_report_captions(blocks):
+        if kind in ("title", "heading"):
+            document.add_heading(fields[0], 1 if kind == "title" else 2)
+        elif kind == "text":
+            document.add_paragraph(fields[0])
+        elif kind == "figure":
+            figure, caption = fields
+            with Image.open(figure) as image:
+                width = min(6.6, 6.25 * image.width / image.height)
+            picture = document.add_picture(str(figure), width=Inches(width))
+            document.paragraphs[-1].paragraph_format.keep_with_next = True
+            picture._inline.docPr.set("descr", caption)
+            document.add_paragraph(caption, style="Caption")
+        else:
+            caption, headings, rows = fields
+            document.add_paragraph(caption, style="Caption").paragraph_format.keep_with_next = True
+            table = document.add_table(rows=1, cols=len(headings))
+            table.style = "Table Grid"
+            table.autofit = False
+            usable_width = section.page_width - section.left_margin - section.right_margin
+            for column, fraction in zip(table.columns, _report_column_widths(len(headings))):
+                column.width = int(usable_width * fraction)
+            for cell, label in zip(table.rows[0].cells, headings):
+                cell.paragraphs[0].add_run(label).bold = True
+            table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+            for row in rows:
+                for cell, value in zip(table.add_row().cells, row):
+                    cell.text = value
+            for row in table.rows:
+                for column, cell in zip(table.columns, row.cells):
+                    cell.width = column.width
+    document.save(path)
+
+
+def _write_report_pdf(path, blocks):
+    from xml.sax.saxutils import escape
+
+    from matplotlib import get_data_path
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import Image, KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer
+
+    fonts = Path(get_data_path()) / "fonts" / "ttf"
+    for name, filename in (("RD Sans", "DejaVuSans.ttf"), ("RD Sans Bold", "DejaVuSans-Bold.ttf")):
+        pdfmetrics.registerFont(TTFont(name, str(fonts / filename)))
+    body = ParagraphStyle("Body", fontName="RD Sans", fontSize=10, leading=15, spaceAfter=8)
+    heading = ParagraphStyle("Heading", parent=body, fontName="RD Sans Bold",
+                             fontSize=13, leading=18, spaceBefore=10, keepWithNext=True)
+    title = ParagraphStyle("Title", parent=heading, fontSize=19, leading=24)
+    caption = ParagraphStyle("Caption", parent=body, fontSize=9, leading=12, keepWithNext=True)
+    cell = ParagraphStyle("Cell", parent=body, fontSize=8, leading=11)
+    header = ParagraphStyle("Header", parent=cell, fontName="RD Sans Bold")
+    document = SimpleDocTemplate(str(path), pagesize=A4, leftMargin=42, rightMargin=42,
+                                 topMargin=42, bottomMargin=42, title="RD EQD2 Optimizer — Results")
+    flow = []
+    previous_kind = None
+    for kind, fields in _number_report_captions(blocks):
+        if kind in ("title", "heading", "text"):
+            flow.append(Paragraph(escape(fields[0]), {"title": title, "heading": heading, "text": body}[kind]))
+        elif kind == "figure":
+            figure, legend = fields
+            picture = Image(str(figure))
+            scale = min((document.width - 12) / picture.imageWidth, 425 / picture.imageHeight)
+            picture.drawWidth, picture.drawHeight = picture.imageWidth * scale, picture.imageHeight * scale
+            figure_items = [picture, Spacer(1, 5), Paragraph(escape(legend), body)]
+            if previous_kind == "heading":
+                figure_items.insert(0, flow.pop())
+            flow.append(KeepTogether(figure_items))
+        else:
+            label, headings, rows = fields
+            flow.append(Paragraph(escape(label), caption))
+            data = [[Paragraph(escape(value), header) for value in headings]] + [
+                [Paragraph(escape(value), cell) for value in row] for row in rows
+            ]
+            width = document.width - 12
+            flow.append(LongTable(data, colWidths=[width * part for part in _report_column_widths(len(headings))],
+                                  repeatRows=1,
+                                  style=[("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8eef2")),
+                                         ("LINEBELOW", (0, 0), (-1, 0), .6, colors.HexColor("#8092a1")),
+                                         ("LINEBELOW", (0, 1), (-1, -1), .25, colors.HexColor("#d3dae0"))]))
+            flow.append(Spacer(1, 12))
+        previous_kind = kind
+    document.build(flow)
+
+
+def export_complete_report(analysis, destination, format_name, alpha_beta_values=None, progress=None):
+    """Calculate robustness and export one set, with a portable LaTeX bundle."""
+    import shutil
+    import tempfile
+    from itertools import count
+
+    detail = dict(analysis)
+    run_robustness(detail, alpha_beta_values, _progress_span(progress, 0, .64))
+    destination = Path(destination)
+    latex = format_name == "LaTeX"
+    directory = destination if latex else destination.parent
+    with tempfile.TemporaryDirectory(prefix=".rd-report-", dir=directory) as scratch:
+        scratch = Path(scratch)
+        suffix = ".pdf" if latex else ".png"
+        figures = {name: scratch / (name + suffix) for name in ("dispersion", "profile")}
+        _report_progress(progress, .67, "Rendering EQD2 dispersion")
+        export_dispersion_plot(detail, figures["dispersion"])
+        _report_progress(progress, .76, "Rendering optimization profile")
+        result = {"sets": [{"name": detail["name"], "result": detail["source_result"]}],
+                  "method": detail["method"]}
+        export_image(result, figures["profile"])
+        if detail["clinical"] is not None:
+            _report_progress(progress, .83, "Rendering observed local tumor control")
+            figures["clinical"] = scratch / ("clinical" + suffix)
+            clinical = dict(detail["clinical"], cluster=None, linear=None, beta=None)
+            export_clinical_plot(clinical, figures["clinical"], show_beta=False,
+                                 show_summary=False, show_mean=False)
+        blocks = _results_report_blocks(detail, figures)
+        _report_progress(progress, .91, "Writing the Results report")
+        filename = "results" + REPORT_FORMATS[format_name]
+        writer = {"LaTeX": _write_report_latex, "Word": _write_report_word, "PDF": _write_report_pdf}[format_name]
+        writer(scratch / filename, blocks)
+        _report_progress(progress, .99, "Finalizing the Results report")
+        if latex:
+            base = "Results_" + _analysis_stem(detail["name"])
+            for index in count():
+                bundle = directory / (base if index == 0 else f"{base}_{index + 1}")
+                try:
+                    bundle.mkdir()
+                except FileExistsError:
+                    continue
+                break
+            try:
+                for path in [*figures.values(), scratch / filename]:
+                    path.replace(bundle / path.name)
+            except OSError:
+                shutil.rmtree(bundle)
+                raise
+            destination = bundle / filename
+        else:
+            (scratch / filename).replace(destination)
+    return destination
+
+
+def _label_plot_points(ax, points):
     """Place point labels inside the axes, avoiding other labels and plot furniture."""
     from matplotlib.backends.backend_agg import RendererAgg
     from matplotlib.text import Text
@@ -2363,8 +2685,7 @@ def _label_plot_points(ax, points, *, fontsize=8, gid="prescription-label",
     scale = fig.dpi / 72
     bounds = ax.get_window_extent(renderer).padded(-4 * scale)
     positions = [ax.transData.transform((x, y)) for _, x, y, _ in points]
-    radius = max(4, marker_radius) * scale
-    occupied = [Bbox.from_bounds(x - radius, y - radius, 2 * radius, 2 * radius)
+    occupied = [Bbox.from_bounds(x - 4 * scale, y - 4 * scale, 8 * scale, 8 * scale)
                 for x, y in positions]
     occupied += [text.get_window_extent(renderer).padded(2 * scale)
                  for text in ax.texts if text.get_visible()]
@@ -2374,12 +2695,12 @@ def _label_plot_points(ax, points, *, fontsize=8, gid="prescription-label",
     placed = []
     for (label, x, y, color), anchor in zip(points, positions):
         # One label suffices when the RD and LQ markers for a prescription coincide.
-        if merge_coincident and any(
+        if any(
             label == old_label and np.linalg.norm(anchor - old_anchor) < 10 * scale
             for old_label, old_anchor in placed
         ):
             continue
-        text = Text(text=label, fontsize=fontsize)
+        text = Text(text=label, fontsize=8)
         text.set_figure(fig)
         extent = text.get_window_extent(renderer)
         width, height = extent.width + 3 * scale, extent.height + 3 * scale
@@ -2402,13 +2723,13 @@ def _label_plot_points(ax, points, *, fontsize=8, gid="prescription-label",
         offset = (center - anchor) / scale
         annotation = ax.annotate(
             label, (x, y), xytext=offset, textcoords="offset points",
-            ha="center", va="center", fontsize=fontsize, color=color, zorder=7,
+            ha="center", va="center", fontsize=8, color=color, zorder=7,
             clip_on=True, annotation_clip=True,
             bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.8},
             arrowprops={"arrowstyle": "-", "color": color, "lw": 0.5,
-                        "shrinkA": 2, "shrinkB": max(5, marker_radius)},
+                        "shrinkA": 2, "shrinkB": 5},
         )
-        annotation.set_gid(gid)
+        annotation.set_gid("prescription-label")
         occupied.append(box.padded(2 * scale))
         placed.append((label, anchor))
 
@@ -2591,7 +2912,8 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
 
 
 def draw_clinical_plot(
-    fig, clinical, show_beta=True, show_interval=False, show_labels=True, show_summary=True, style=None
+    fig, clinical, show_beta=True, show_interval=False, show_labels=True, show_summary=True,
+    style=None, *, show_mean=True
 ):
     """Plot observations, descriptive statistics, and the bounded beta trend."""
     from matplotlib.patches import Rectangle
@@ -2621,7 +2943,8 @@ def draw_clinical_plot(
         )
     ax.scatter(eqd2, control, s=44, color="#16384b", edgecolor="white", linewidth=0.7,
                label="Observed local control", zorder=5, clip_on=False)
-    ax.axhline(clinical["mean"][1], color="#6b7785", linestyle=":", label="Observed mean")
+    if show_mean:
+        ax.axhline(clinical["mean"][1], color="#6b7785", linestyle=":", label="Observed mean")
     trend = clinical["linear"]
     if trend is not None:
         values = clinical["mean"][1] + trend["slope"] * (dose_grid - clinical["mean"][0])
@@ -2631,11 +2954,11 @@ def draw_clinical_plot(
         beta_grid = dose_grid if low[0] < high[0] else low[0] + np.array([-0.8, 0.8])
         mean, lower, upper = _beta_control_prediction(clinical["beta"], beta_grid)
         if show_beta:
-            ax.plot(beta_grid, mean, color="#a34819", linewidth=1.8, label="Beta mean")
+            ax.plot(beta_grid, mean, color="#a34819", linewidth=1.8, label="Beta distribution mean")
             y_ranges.append(mean)
         if show_interval:
             ax.fill_between(beta_grid, lower, upper, color="#f8e6d8",
-                            label="Central 95% beta interval", zorder=0)
+                            label="Central 95% beta distribution interval", zorder=0)
             y_ranges.extend([lower, upper])
     x_pad = max(1.0, (high[0] - low[0]) * 0.12)
     low_y, high_y = np.clip([min(values.min() for values in y_ranges),
@@ -2652,8 +2975,6 @@ def draw_clinical_plot(
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, legend_y), ncol=2,
               fontsize=8.5, frameon=False)
     fig.suptitle("Local tumor control versus RD EQD2", fontsize=16, fontweight="bold", y=0.975)
-    ax.set_title(style["subtitle"] if style else clinical["name"],
-                 fontsize=style["subtitle_font"] if style else 10, pad=9, wrap=True)
     if show_summary:
         stats = clinical_basic_summary(clinical)
         fig.text(0.70, 0.87, "Basic analysis", fontsize=11, fontweight="bold", va="top")
@@ -2781,7 +3102,6 @@ def plot_output_defaults(kind, data, display):
             )
         else:
             style.update(title="Local tumor control versus RD EQD2",
-                         subtitle=data["name"], subtitle_font=10,
                          bold_title=True, bold_axis_labels=False,
                          x_label="Prescription RD EQD2 (Gy)", y_label="Observed local tumor control",
                          title_font=16, axis_font=10, tick_font=10, legend_font=8.5, summary_font=8.5,
@@ -2818,14 +3138,6 @@ def _plot_output_style(values, defaults):
     validated = normalized_plot_settings(values)
     for key in defaults.keys() - validated.keys() - {"format", "ppi"}:
         validated[key] = values[key]
-    if "subtitle" in defaults:
-        subtitle = str(values["subtitle"]).strip()
-        if len(subtitle) > max(160, len(defaults["subtitle"])):
-            raise ValueError("Subtitle is longer than the default and exceeds 160 characters.")
-        validated["subtitle"] = subtitle
-        validated["subtitle_font"] = normalized_plot_settings(
-            {"title_font": values["subtitle_font"]}
-        )["title_font"]
     validated["format"] = values["format"]
     if validated["format"] not in IMAGE_FORMATS:
         raise ValueError("Select an image format.")
@@ -2910,20 +3222,20 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     _bind_vertical_scroll(viewport, viewport)
 
     groups = {
-        "Titles & axes": [("title", "Title"), ("subtitle", "Subtitle"), ("x_label", "Horizontal axis label"),
+        "Titles & axes": [("title", "Title"), ("x_label", "Horizontal axis label"),
                           ("y_label", "Vertical axis label"), ("y_min", "Vertical minimum (optional)"),
                           ("y_max", "Vertical maximum (optional)"), ("show_title", "Show title")],
         "Typography": [("font_family", "Font family"), ("title_font", "Title font (pt)"),
-                       ("subtitle_font", "Subtitle font (pt)"), ("axis_font", "Axis label font (pt)"),
+                       ("axis_font", "Axis label font (pt)"),
                        ("tick_font", "Tick label font (pt)"),
                        ("legend_font", "Legend font (pt)"), ("summary_font", "Statistics font (pt)"),
-                       ("dq_font", "Dq label font (pt)"), ("bold_title", "Bold title"),
+                       ("bold_title", "Bold title"),
                        ("bold_axis_labels", "Bold axis labels")],
         "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
                        ("show_summary", "Show statistics"), ("show_labels", "Label prescriptions"),
                        ("show_lq", "Show LQ"), ("show_ci", "Show 95% CI of the mean"),
-                       ("show_beta", "Show beta mean"), ("show_interval", "Show central 95% beta interval"),
-                       ("show_bounds", "Show profile bounds"), ("show_minimum", "Show Dq minima"),
+                       ("show_beta", "Show beta distribution mean"), ("show_interval", "Show central 95% beta distribution interval"),
+                       ("show_bounds", "Show profile bounds"), ("show_minimum", "Show minimum markers"),
                        ("curve_color", "First curve color"), ("bounds_color", "Bounds color (optional)"),
                        ("line_style", "Curve line style"), ("line_width", "Curve width (pt)"),
                        ("minimum_size", "Minimum marker size"), ("bounds_width", "Bounds line width"),
@@ -2945,35 +3257,80 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
         for key, var in settings_vars.items():
             var.set(defaults[key])
 
-    def submit():
-        try:
-            settings = _plot_output_style({k: var.get() for k, var in settings_vars.items()}, defaults)
-            if printing:
-                with tempfile.TemporaryDirectory(prefix="rd-plot-print-") as folder:
-                    path = Path(folder) / "plot.png"
-                    _render_plot_output(kind, data, display, settings, path)
-                    open_system_print_dialog(dialog, path, PLOT_NAMES[kind])
-            else:
-                fmt = settings["format"]
-                suffix = IMAGE_FORMATS[fmt]
-                path = filedialog.asksaveasfilename(
-                    parent=dialog, title="Save plot", defaultextension=suffix,
-                    initialfile=PLOT_NAMES[kind].lower().replace(" ", "_") + suffix,
-                    filetypes=[(fmt, "*" + suffix)],
-                )
-                if not path:
-                    return
-                path = Path(path)
+    def finish(settings):
+        if settings_path is not None:
+            preferences = {k: v for k, v in settings.items() if v != defaults[k]}
+            try:
+                _save_plot_preferences(settings_path, kind, preferences)
+            except OSError as exc:
+                messagebox.showwarning("Plot settings", str(exc), parent=dialog)
+        dialog.destroy()
+
+    def preview_plot(settings, image):
+        from PIL import ImageTk
+
+        preview = tk.Toplevel(dialog)
+        preview.title(f"Plot preview — {PLOT_NAMES[kind]}")
+        preview.transient(dialog)
+        preview.resizable(False, False)
+        panel = ttk.Frame(preview, padding=12)
+        panel.pack()
+        picture = ImageTk.PhotoImage(image, master=preview)
+        image_label = ttk.Label(panel, image=picture)
+        image_label.image = picture
+        image_label.pack()
+        preview.grab_set()
+
+        def back_to_settings(*_args):
+            preview.destroy()
+            dialog.grab_set()
+            dialog.focus_set()
+
+        def save_plot():
+            fmt = settings["format"]
+            suffix = IMAGE_FORMATS[fmt]
+            path = filedialog.asksaveasfilename(
+                parent=preview, title="Save plot", defaultextension=suffix,
+                initialfile=PLOT_NAMES[kind].lower().replace(" ", "_") + suffix,
+                filetypes=[(fmt, "*" + suffix)],
+            )
+            if not path:
+                return
+            path = Path(path)
+            try:
                 if path.suffix.casefold() != suffix:
                     raise ValueError(f"Use a {suffix} filename for {fmt}.")
                 _render_plot_output(kind, data, display, settings, path)
-            if settings_path is not None:
-                preferences = {k: v for k, v in settings.items() if v != defaults[k]}
-                try:
-                    _save_plot_preferences(settings_path, kind, preferences)
-                except OSError as exc:
-                    messagebox.showwarning("Plot settings", str(exc), parent=dialog)
-            dialog.destroy()
+                finish(settings)
+            except Exception as exc:
+                messagebox.showerror("Save plot", str(exc), parent=preview)
+
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="Back to settings", command=back_to_settings).pack(side="left")
+        ttk.Button(actions, text="Save plot…", command=save_plot).pack(side="right")
+        add_dialog_menu(preview, (("Save plot…", save_plot), ("Back to settings", back_to_settings)))
+        preview.protocol("WM_DELETE_WINDOW", back_to_settings)
+        preview.bind("<Escape>", back_to_settings)
+
+    def submit():
+        from PIL import Image
+
+        try:
+            settings = _plot_output_style({k: var.get() for k, var in settings_vars.items()}, defaults)
+            with tempfile.TemporaryDirectory(prefix="rd-plot-") as folder:
+                path = Path(folder) / "plot.png"
+                _render_plot_output(kind, data, display, settings if printing else dict(settings, ppi=100), path)
+                if printing:
+                    open_system_print_dialog(dialog, path, PLOT_NAMES[kind])
+                else:
+                    with Image.open(path) as image:
+                        image.thumbnail((min(1050, dialog.winfo_screenwidth() - 80),
+                                         min(730, dialog.winfo_screenheight() - 160)),
+                                        Image.Resampling.LANCZOS)
+                        preview_plot(settings, image)
+                    return
+            finish(settings)
         except Exception as exc:
             messagebox.showerror(action, str(exc), parent=dialog)
 
@@ -2981,8 +3338,9 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     foot.pack(fill="x", pady=(12, 0))
     ttk.Button(foot, text="Factory defaults", command=restore_defaults).pack(side="left")
     ttk.Button(foot, text="Cancel", command=dialog.destroy).pack(side="right")
-    ttk.Button(foot, text=action + "…", command=submit).pack(side="right", padx=8)
-    add_dialog_menu(dialog, ((action + "…", submit), ("Factory defaults", restore_defaults),
+    next_action = "Print plot…" if printing else "Preview…"
+    ttk.Button(foot, text=next_action, command=submit).pack(side="right", padx=8)
+    add_dialog_menu(dialog, ((next_action, submit), ("Factory defaults", restore_defaults),
                              ("Cancel", dialog.destroy)))
 
 
@@ -3442,7 +3800,7 @@ def configure_desktop_style(root):
 
 
 PLOT_VIEW_OPTIONS = ("Show LQ", "Dispersion prescription labels", "95% CI of mean",
-                     "Beta mean", "95% beta interval", "Clinical prescription labels")
+                     "Beta distribution mean", "95% beta distribution interval", "Clinical prescription labels")
 
 
 def add_plot_view_options(menu):
@@ -3609,8 +3967,8 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
 
     beta_controls = []
     for label, var in [
-        ("Beta mean", show_beta),
-        ("95% beta interval", show_interval),
+        ("Beta distribution mean", show_beta),
+        ("95% beta distribution interval", show_interval),
         ("Prescription labels", clinical_labels),
     ]:
         control = ttk.Checkbutton(clinical_controls, text=label, variable=var, command=redraw_clinical)
@@ -3754,11 +4112,15 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         else:
             robust_note.set("Run robustness to calculate leave-one-out and α/β sensitivity.")
 
+    def sensitivity_values():
+        values = [validated_alpha_beta(value) for value in ab_values.get().split(",") if value.strip()]
+        if not values:
+            raise ValueError("Enter at least one positive finite α/β value for q ≥ 0.")
+        return values
+
     def calculate_robustness():
         try:
-            values = [float(v.strip()) for v in ab_values.get().split(",") if v.strip()]
-            if not values:
-                raise ValueError("Enter at least one positive finite α/β value for q ≥ 0.")
+            values = sensitivity_values()
             detail = current()
             robust = run_with_progress(window, "Robustness analysis",
                                        lambda report: run_robustness(dict(detail), values, report))
@@ -3772,6 +4134,53 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     ttk.Button(robust_controls, text="Run robustness", command=calculate_robustness).pack(
         side="left", padx=5
     )
+
+    def export_report_dialog():
+        detail = current()
+        dialog = tk.Toplevel(window)
+        dialog.title("Complete report")
+        dialog.transient(window)
+        dialog.grab_set()
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=detail["name"], wraplength=360).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8)
+        )
+        fmt = tk.StringVar(dialog, value="Word")
+        ttk.Label(body, text="Report format").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        ttk.Combobox(body, textvariable=fmt, state="readonly", values=tuple(REPORT_FORMATS)).grid(
+            row=1, column=1, sticky="ew"
+        )
+
+        def save_report():
+            try:
+                values = sensitivity_values()
+                choice = fmt.get()
+                if choice == "LaTeX":
+                    destination = filedialog.askdirectory(parent=dialog, title="Choose a folder for the LaTeX report")
+                else:
+                    suffix = REPORT_FORMATS[choice]
+                    destination = filedialog.asksaveasfilename(
+                        parent=dialog, title="Save complete report", defaultextension=suffix,
+                        initialfile=f"Results_{_analysis_stem(detail['name'])}{suffix}",
+                        filetypes=[(choice, "*" + suffix)],
+                    )
+                if not destination:
+                    return
+                if choice != "LaTeX" and Path(destination).suffix.casefold() != suffix:
+                    raise ValueError(f"Use a {suffix} filename for {choice}.")
+                path = run_with_progress(dialog, "Preparing complete report",
+                    lambda report: export_complete_report(detail, destination, choice, values, report))
+                dialog.destroy()
+                messagebox.showinfo("Complete report", f"Saved {path}", parent=window)
+            except CalculationCancelled:
+                return
+            except Exception as exc:
+                messagebox.showerror("Complete report", str(exc), parent=dialog)
+
+        ttk.Button(body, text="Cancel", command=dialog.destroy).grid(row=2, column=0, pady=(12, 0))
+        ttk.Button(body, text="Export…", command=save_report).grid(row=2, column=1, pady=(12, 0))
+        add_dialog_menu(dialog, (("Export…", save_report), ("Cancel", dialog.destroy)))
 
     def export_tables_dialog():
         dialog = tk.Toplevel(window)
@@ -3853,7 +4262,15 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         ttk.Button(body, text="Choose folder and export…", command=save_tables).grid(
             row=4, column=1, pady=(12, 0)
         )
-        add_dialog_menu(dialog, (("Choose folder and export…", save_tables), ("Cancel", dialog.destroy)))
+        def choose_report():
+            dialog.destroy()
+            export_report_dialog()
+
+        ttk.Button(body, text="Complete report…", command=choose_report).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+        add_dialog_menu(dialog, (("Choose folder and export…", save_tables),
+                                 ("Complete report…", choose_report), ("Cancel", dialog.destroy)))
 
     ttk.Button(toolbar, text="Export results…", command=export_tables_dialog).pack(side="left")
 
@@ -3883,7 +4300,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             summary = clinical_basic_summary(clinical)
             information = (
                 "Basic analysis\n" + "\n".join(f"{key}: {value}" for key, value in summary)
-                + "\n\nBeta regression\n" + clinical_beta_summary(clinical)
+                + "\n\nBeta distribution fit\n" + clinical_beta_summary(clinical)
             )
         else:
             information = "Enter observed local control in the prescription set editor."
@@ -3943,6 +4360,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     if embedded:
         toolbar.pack_forget()
         outer.export_tables = export_tables_dialog
+        outer.export_report = export_report_dialog
         outer.output_plot = output_plot
         outer.selected_plot = selected_plot
         outer.display_options = display_options
@@ -3959,6 +4377,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         analysis_file.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_selected_plot)
         analysis_file.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_selected_plot)
         analysis_file.add_command(label="Export results…", command=export_tables_dialog)
+        analysis_file.add_command(label="Complete report…", command=export_report_dialog)
         analysis_file.add_separator()
         analysis_file.add_command(label="Close", command=window.destroy)
         analysis_commands = tk.Menu(analysis_menubar, tearoff=False)
@@ -4221,6 +4640,7 @@ def launch_gui(db_path=None):
         analysis_menu.entryconfigure("Run optimization", state=run_state)
         analysis_menu.entryconfigure("Analysis…", state=analysis_state)
         file_menu.entryconfigure("Export results…", state=analysis_state)
+        file_menu.entryconfigure("Complete report…", state=analysis_state)
         export_button.configure(state=analysis_state)
         view = result_holder.get("embedded_analysis")
         plot_ready = analysis_state == "normal" and workspace_tabs.select() == str(results_area) and (
@@ -4995,9 +5415,15 @@ def launch_gui(db_path=None):
         if view is not None:
             view.export_tables()
 
+    def export_report():
+        view = result_holder.get("embedded_analysis")
+        if view is not None:
+            view.export_report()
+
     file_menu.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_current_plot)
     file_menu.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_current_plot)
     file_menu.add_command(label="Export results…", command=export_results)
+    file_menu.add_command(label="Complete report…", command=export_report)
     file_menu.add_separator()
     file_menu.add_command(label="Exit", command=root.destroy)
     export_button = ttk.Button(result_toolbar, text="Export results…", command=export_results)
