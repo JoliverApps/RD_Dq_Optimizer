@@ -104,9 +104,9 @@ Open **Clinical evaluation → Analysis** for the number of observations, means,
 
 The plot leaves room for the legend inside the axes, below the lowest observed local control.
 
-When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points. The summary reports RD enclosing area as a percentage of LQ enclosing area where the ratio is defined, using the same observed prescriptions on both scales. [Cluster rule and area calculation](MATHEMATICS.md#enclosing-rectangles-and-clusters)
+The summary reports the RD and LQ EQD2 spans in Gy and the LQ-to-RD span ratio for the same prescriptions. When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points and the summary reports its spans separately. [EQD2 spans and cluster rule](MATHEMATICS.md#enclosing-rectangles-and-clusters)
 
-The prostate set has six recorded local-control outcomes. Their mean RD EQD2 is 75.79 Gy, mean local control is 96.28%, and the linear fit has R² = 0.013. The shaded group contains 79.2 Gy in 44 fractions, 70 Gy in 28 fractions, 40 Gy in five fractions, and 38 Gy in four fractions.
+The prostate set has six recorded local-control outcomes. Their mean RD EQD2 is 75.79 Gy, mean local control is 96.28%, and the linear fit has R² = 0.013. Their EQD2 spans are 7.60 Gy for RD and 49.85 Gy for LQ. The shaded group contains 79.2 Gy in 44 fractions, 70 Gy in 28 fractions, 40 Gy in five fractions, and 38 Gy in four fractions. Its EQD2 spans are 2.08 Gy for RD and 44.75 Gy for LQ, with local control from 96.0% to 99.4%.
 
 **Beta distribution mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% beta distribution interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. The analysis also reports the fit status. [Beta distribution model](MATHEMATICS.md#beta-regression)
 
@@ -124,7 +124,9 @@ The first tab, **Type & resolution**, sets the output format, resolution, and di
 
 In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot shows α/β and Dq in the RD statistics.
 
-Each legend has space inside the axes, clear of the data. The optimization profile also lets you choose the legend position in **Appearance**.
+The dispersion and clinical plots reserve space for their legends below the observations. The optimization profile uses its usual axis scale and keeps its legend clear of the marked minima. Choose a preferred position in **Appearance**.
+
+Choose **View → Standardize plots…** in either window to apply shared export and print settings across all three plots. Fill in the settings you want to change, including typography, output dimensions, or legend visibility. Blank fields preserve each plot's current settings. The batch window opens blank each time. To change one plot, use its **Save plot…** or **Print plot…** dialog.
 
 Use **Appearance** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
 

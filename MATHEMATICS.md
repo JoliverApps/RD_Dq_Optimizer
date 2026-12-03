@@ -197,7 +197,7 @@ The basic analysis reports the arithmetic mean and observed minimum and maximum 
 
 ### Enclosing rectangles and clusters
 
-The enclosing rectangle has area $\Delta E\,\Delta C$, with $\Delta E$ the EQD2 range in Gy and $\Delta C$ the local control range in percentage points. The app reports RD enclosing area as a percentage of LQ enclosing area for the same prescriptions. The control range is common to both scales, so the area ratio reduces to $100\,\Delta E_{\mathrm{RD}}/\Delta E_{\mathrm{LQ}}$. It is reported when the LQ values are finite and both the LQ EQD2 and control ranges are positive.
+The EQD2 span on each scale is the maximum EQD2 minus the minimum EQD2, in Gy. The app compares the RD and LQ spans using the same prescriptions with recorded local control, both for the full set of observations and for the compact subgroup when present. It reports the ratio $\Delta E_{\mathrm{LQ}}/\Delta E_{\mathrm{RD}}$ when the LQ values are finite and the RD span is positive. The shaded rectangle marks the subgroup's observed ranges of RD EQD2 and local control.
 
 On either axis, a candidate subgroup consists of consecutive observations in sorted order. It must contain at least three observations and a strict majority of all observed points. Each gap to an adjacent point outside the subgroup must exceed the subgroup's span on that axis. On the other axis, the subgroup span must be at most 75% of the full observed range. At least one outside point is required.
 

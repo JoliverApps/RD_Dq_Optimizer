@@ -560,7 +560,6 @@ def check_prescription_plot_labels(app, detail):
 
 
 def check_plot_presentation(app, detail):
-    import numpy as np
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -588,7 +587,11 @@ def check_plot_presentation(app, detail):
         assert "SSE min" in statistics and "SD bounds" in statistics
         assert f"{result['q'][minimum]:.4f} Gy" in statistics
 
-    for location in ("lower center", "upper right"):
+    app.draw_range_plot(ax, {
+        "sets": curves, "method": "sse", "plot_settings": {"show_legend": False},
+    })
+    original_limits = ax.get_ylim()
+    for location in ("lower left", "lower center", "upper right", "best"):
         app.draw_range_plot(ax, {
             "sets": curves, "method": "sse",
             "plot_settings": {"legend_location": location, "legend_font": 17},
@@ -597,19 +600,13 @@ def check_plot_presentation(app, detail):
         legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
         bounds = ax.get_window_extent()
         assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
+        assert ax.get_ylim() == original_limits
         for dataset in curves:
             result = dataset["result"]
-            positions = ax.transData.transform(np.column_stack((result["q"], result["sse"])))
+            idx = result["idx"]
+            position = ax.transData.transform((result["q"][idx], result["sse"][idx]))
             gap = 6 * fig.dpi / 72
-            if location.startswith("lower"):
-                assert np.nanmin(positions[:, 1]) > legend.y1 + gap
-            else:
-                assert np.nanmax(positions[:, 1]) < legend.y0 - gap
-        for line in ax.lines:
-            if line.get_linestyle() == "--":
-                edge = line.get_window_extent(fig.canvas.get_renderer())
-                assert edge.y0 >= legend.y1 if location.startswith("lower") else edge.y1 <= legend.y0
-        assert min(ax.get_yticks()) >= 0
+            assert not legend.padded(gap).contains(*position)
     app.draw_range_plot(ax, {
         "sets": curves, "method": "sse",
         "plot_settings": {"show_curves": False, "show_bounds": False, "show_summary": False},
@@ -794,7 +791,8 @@ def check_clinical_evaluation(app, folder):
     cluster = clinical["cluster"]
     np.testing.assert_array_equal(np.sort(cluster["indices"]), [2, 3, 4, 5])
     np.testing.assert_allclose(cluster["maximum"] - cluster["minimum"], [6, 11])
-    np.testing.assert_allclose(cluster["area_percent"], 100)
+    np.testing.assert_allclose([cluster["rd_span"], cluster["lq_span"], cluster["lq_rd_span_ratio"]],
+                               [6, 6, 1])
     study_fit = app.analyze_selected(
         [app.PROSTATE_SET], app.DEFAULT_Q_START, app.DEFAULT_Q_END, app.DEFAULT_Q_STEP
     )["sets"][0]
@@ -806,7 +804,14 @@ def check_clinical_evaluation(app, folder):
     np.testing.assert_array_equal(np.sort(study["cluster"]["indices"]), [1, 3, 4, 5])
     np.testing.assert_allclose(study["cluster"]["minimum"], [75.55224, 96.0], atol=1e-5)
     np.testing.assert_allclose(study["cluster"]["maximum"], [77.63659, 99.4], atol=1e-5)
-    np.testing.assert_allclose(study["cluster"]["area_percent"], 4.6573266, atol=1e-5)
+    for observed, expected in ((study, [7.59904948, 49.84571429, 6.559467]),
+                               (study["cluster"], [2.08435323, 44.75428571, 21.47154571])):
+        np.testing.assert_allclose([observed["rd_span"], observed["lq_span"], observed["lq_rd_span_ratio"]],
+                                   expected, atol=1e-6)
+    summary = dict(app.clinical_basic_summary(study))
+    assert summary["LQ EQD2 span"] == "49.85 Gy" and summary["LQ / RD EQD2 span"] == "6.6×"
+    assert summary["Cluster LQ EQD2 span"] == "44.75 Gy" and summary["Cluster LQ / RD EQD2 span"] == "21.5×"
+    assert not any("area" in key.lower() for key in summary)
     study_fig = Figure()
     app.draw_clinical_plot(study_fig, study)
     axis = study_fig.axes[0]
@@ -1431,6 +1436,14 @@ def check_gui(app, db_path, result):
                         if isinstance(w, tk.Toplevel) and w.title() == title
                     )
 
+                menu, index = menu_item(app.STANDARD_PLOT_ACTION)
+                assert menu.entrycget(index, "state") != "disabled"
+                plot_preferences_path = Path(db_path).with_name("plot_settings.json")
+                previous_bytes = plot_preferences_path.read_bytes()
+                menu.invoke(index)
+                button("Apply to all plots", dialog("Standardize plots")).invoke()
+                assert plot_preferences_path.read_bytes() == previous_bytes
+
                 button("Export prescriptions set…").invoke()
                 button("Export…", dialog("Export prescriptions set")).invoke()
                 imported = app.read_prescriptions_set_csv(export_path)
@@ -1627,6 +1640,28 @@ def check_gui(app, db_path, result):
                 assert all(w.instate(["selected"]) for w in overlay_controls(output))
                 button("Cancel", output).invoke()
 
+                previous = app._plot_preferences(plot_preferences_path)
+                menu, index = menu_item(app.STANDARD_PLOT_ACTION, analysis)
+                menu.invoke(index)
+                standardize = dialog("Standardize plots")
+                assert all(not widget.get() for widget in children(standardize)
+                           if isinstance(widget, (ttk.Entry, ttk.Combobox)))
+                output_field(standardize, "Font family").set("DejaVu Serif")
+                output_field(standardize, "Title font (pt)").insert(0, "14")
+                output_field(standardize, "Show grid").set("No")
+                button("Apply to all plots", standardize).invoke()
+                preferences = app._plot_preferences(plot_preferences_path)
+                for kind in app.PLOT_NAMES:
+                    assert preferences[kind] == {
+                        **previous.get(kind, {}), "font_family": "DejaVu Serif",
+                        "title_font": 14.0, "show_grid": False,
+                    }
+                button("Save plot…", analysis).invoke()
+                output = dialog("Save plot — EQD2 dispersion")
+                assert output_field(output, "Font family").get() == "DejaVu Serif"
+                assert float(output_field(output, "Title font (pt)").get()) == 14
+                button("Cancel", output).invoke()
+
                 analysis_tabs.select(clinical_tab)
                 clinical_subtabs.select(clinical_subtabs.tabs()[0])
                 root.update()
@@ -1634,6 +1669,26 @@ def check_gui(app, db_path, result):
                 assert menu_state("Print plot…", analysis) == "disabled"
                 clinical_subtabs.select(clinical_subtabs.tabs()[1])
                 root.update()
+                button("Save plot…", analysis).invoke()
+                output = dialog("Save plot — Clinical evaluation")
+                assert output_field(output, "File type").get() == "JPG"
+                assert float(output_field(output, "Title font (pt)").get()) == 14
+                output_field(output, "Title font (pt)").delete(0, "end")
+                output_field(output, "Title font (pt)").insert(0, "15")
+                filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
+                button("Preview…", output).invoke()
+                button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
+                assert app._plot_preferences(plot_preferences_path)["clinical"]["title_font"] == 15
+                menu, index = menu_item(app.STANDARD_PLOT_ACTION, analysis)
+                menu.invoke(index)
+                standardize = dialog("Standardize plots")
+                assert output_field(standardize, "Title font (pt)").get() == ""
+                output_field(standardize, "Bold title").set("Yes")
+                button("Apply to all plots", standardize).invoke()
+                preferences = app._plot_preferences(plot_preferences_path)
+                assert all(prefs["bold_title"] for prefs in preferences.values())
+                assert preferences["clinical"]["title_font"] == 15
+                assert preferences["profile"]["title_font"] == preferences["dispersion"]["title_font"] == 14
                 table_tab = next(
                     page for page in analysis_tabs.tabs()
                     if analysis_tabs.tab(page, "text") == "Prescription values"

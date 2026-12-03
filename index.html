@@ -75,7 +75,7 @@
         <ul>
           <li><strong>Optimization profile</strong> plots the objective across q and marks the minimizing Dq. A boundary result places the minimum at an endpoint of your search.</li>
           <li><strong>EQD2 dispersion</strong> compares RD and LQ EQD2 across doses per fraction.</li>
-          <li><strong>Clinical evaluation</strong> pairs each checked prescription’s fitted RD EQD2 with its recorded local control. Use <strong>Analysis</strong> for the summaries and <strong>Plot</strong> for the points, trend, and fitted beta curve where available. The legend sits inside the plot below the lowest observation.</li>
+          <li><strong>Clinical evaluation</strong> pairs each checked prescription’s fitted RD EQD2 with its recorded local control. <strong>Analysis</strong> compares the RD and LQ EQD2 spans for all observations and for the compact subgroup when present. Use <strong>Plot</strong> for the points, trend, and fitted beta curve where available.</li>
           <li><strong>Robustness</strong> refits at several α/β inputs and after omitting individual prescriptions. Leave-one-out analysis requires at least three prescriptions.</li>
         </ul>
         <p>Use <strong>Optimized set</strong> to switch analyses. <strong>Analysis…</strong> also opens prescription values and summary tables in a separate window.</p>
@@ -85,7 +85,8 @@
         <p>Display the plot in either window and choose <strong>File → Save plot…</strong> or <strong>File → Print plot…</strong>. For clinical results, select the <strong>Plot</strong> subtab first. Configure the visible plot in the settings window. <strong>Type &amp; resolution</strong> is the first tab, followed by title and axis, typography, and appearance options.</p>
         <p>Select <strong>Preview…</strong> to inspect the figure, then save it as PDF, JPG, PNG, EPS, or SVG. For printing, confirm the plot settings to open the operating system’s print dialog. The app remembers output settings for each plot type. <strong>Factory defaults</strong> loads the original settings.</p>
         <p>Use <strong>Bold title</strong> and <strong>Bold axis labels</strong> in <strong>Typography</strong> to set each weight independently. The optimization profile shows Dq in the legend statistics. The dispersion plot shows α/β and Dq in the RD statistics.</p>
-        <p>The legends have space inside the axes, clear of the data. Use <strong>Appearance</strong> to control objective curves, minimum markers, and bounds in the optimization profile. For dispersion, choose the trends, reference, means, standard deviation band, and trend equations. For clinical evaluation, choose the observed mean, linear fit, cluster, beta distribution mean, and beta distribution interval.</p>
+        <p>Use <strong>View → Standardize plots…</strong> to apply shared settings such as typography and output dimensions across all three plots. Fill in the fields you want to change and leave the others blank. Use each plot’s save or print settings for individual adjustments.</p>
+        <p>The dispersion and clinical legends sit below the data. The optimization profile keeps its legend clear of the marked minima at the usual axis scale. Use <strong>Appearance</strong> to control objective curves, minimum markers, and bounds in the optimization profile. For dispersion, choose the trends, reference, means, standard deviation band, and trend equations. For clinical evaluation, choose the observed mean, linear fit, cluster, beta distribution mean, and beta distribution interval.</p>
       </section>
       <section id="export">
         <h2>Export data</h2>
