@@ -829,6 +829,7 @@ def check_calculation_progress(app):
 
 def check_progress_dialog(app, root):
     import threading
+    import time
     import tkinter as tk
     from tkinter import ttk
     from unittest.mock import patch
@@ -907,11 +908,29 @@ def check_progress_dialog(app, root):
                 next(w for w in children(dialog) if isinstance(w, ttk.Button)
                      and w.cget("text") == "Cancel").invoke()
         except Exception as exc:
-            errors.append(str(exc))
+            errors.append(f"{type(exc).__name__}: {exc}")
         finally:
             gate.set()
 
-    root.after(100, observe)
+    def await_progress(cancel=False):
+        deadline = time.monotonic() + 5
+
+        def check():
+            dialog = root.grab_current()
+            if isinstance(dialog, tk.Toplevel) and root._calculation_active:
+                bar = next((w for w in children(dialog) if isinstance(w, ttk.Progressbar)), None)
+                if bar is not None and float(bar.cget("value")) == 42:
+                    observe(cancel)
+                    return
+            if time.monotonic() < deadline:
+                root.after(20, check)
+            else:
+                errors.append("The progress dialog did not display 42% within five seconds")
+                gate.set()
+
+        root.after(0, check)
+
+    await_progress()
     assert run_progress(root, "Test progress", work) == "finished"
     assert root.focus_get() is focus
     assert worker_ids[0] != main_thread and not errors, errors
@@ -919,7 +938,7 @@ def check_progress_dialog(app, root):
     assert root.protocol("WM_DELETE_WINDOW") == previous_close
 
     gate.clear()
-    root.after(100, lambda: observe(cancel=True))
+    await_progress(cancel=True)
     try:
         run_progress(root, "Test cancellation", work)
     except app.CalculationCancelled:
@@ -938,7 +957,7 @@ def check_progress_dialog(app, root):
     try:
         gate.clear()
         owner_focus.focus_force()
-        root.after(100, observe)
+        await_progress()
         assert run_progress(owner_focus, "Test nested progress", work) == "finished"
         assert root.grab_current() is owner and root.focus_get() is owner_focus
 
