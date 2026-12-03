@@ -61,7 +61,7 @@
         <ol>
           <li>Check a set in the <strong>Prescription sets</strong> sidebar. The first launch selects the built-in prostate set.</li>
           <li>Open the set’s tab in <strong>Prescriptions</strong>. Check at least two rows in the <strong>Optimize</strong> column and enter a positive α/β for the set. Use <strong>Optimize all prescriptions</strong> above the list to check or clear all rows at once.</li>
-          <li>Choose the q interval, step, and minimization criterion in <strong>Optimization settings</strong>. The default interval is −50 to +50 Gy with a 0.001 Gy step.</li>
+          <li>Choose the q interval, step, and minimization criterion in <strong>Optimization settings</strong>. The default interval is 0.01 to 50 Gy with a 0.001 Gy step.</li>
           <li>Click <strong>Run optimization</strong>. The app fits each checked set independently and opens <strong>Results</strong>.</li>
         </ol>
       </section>
@@ -89,7 +89,7 @@
       <section id="export">
         <h2>Export data</h2>
         <p>Choose <strong>File → Export results…</strong> in either window. Select CSV, Excel, TSV, JSON, or LaTeX, then choose the current set or all optimized sets. The optimization grid and robustness results are optional. Use <strong>Prescriptions → Export prescriptions set…</strong> for the checked rows in the viewed set. Choose CSV if you plan to import those rows again.</p>
-        <p><strong>File → Complete report…</strong> creates a Results section for the current set with calibration tables, plots, and recalculated robustness. It also includes a clinical observation plot when local control values are available. Export to Word or PDF with embedded figures, or to a LaTeX subfolder containing the source and vector figures.</p>
+        <p><strong>File → Complete report…</strong> creates a Results section for the current set with calibration tables, plots, and recalculated robustness. The clinical plot shows recorded local control, the mean, and the linear fit and shaded cluster where available. Export to Word or PDF with embedded figures, or to a LaTeX subfolder containing the source and vector figures.</p>
       </section>
       <section id="reference">
         <h2>Further reference</h2>

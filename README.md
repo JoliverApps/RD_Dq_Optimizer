@@ -39,7 +39,7 @@ python rd_eqd2_optimizer.py
 4. In **Optimization settings**, enter the q interval and step, choose the minimization criterion, and set the near-optimal tolerance.
 5. Click **Run optimization**. The app fits each checked set independently and opens **Results**.
 
-With all ten built-in prostate prescriptions and the default settings, the app gives Dq ≈ 3.4833 Gy, mean RD EQD2 ≈ 75.5906 Gy, and a sample SD of 2.9625 Gy.
+With all ten built-in prostate prescriptions and the default settings, the app gives Dq = 3.4833 Gy, mean RD EQD2 = 75.59 Gy, sample SD = 2.96 Gy, RSD = 3.92%, and η = 0.086% at the displayed precision.
 
 Drag the dividers to resize the sidebar and its two panels. Use the mouse wheel over a list, table, form, or analysis summary to scroll vertically when its content extends beyond the visible area. **Ctrl+N** creates a set, **Ctrl+O** imports a CSV, and **Ctrl+R** runs the optimizer.
 
@@ -71,7 +71,7 @@ Each UTF-8 file holds one set with at least two prescriptions. If you repeat the
 
 ## Optimization settings
 
-The search evaluates candidate q values and reports the minimizing value as Dq. The default search runs from −50 to +50 Gy in 0.001 Gy steps. The grid includes both endpoints and includes zero when it lies in the interval. The app refines interior minima between neighboring grid points. If the grid exceeds the point limit, increase the step or narrow the interval.
+The search evaluates candidate q values and reports the minimizing value as Dq. The default search runs from 0.01 to 50 Gy in 0.001 Gy steps. The grid includes both endpoints and includes zero when it lies in the interval. The app refines interior minima between neighboring grid points. If the grid exceeds the point limit, increase the step or narrow the interval.
 
 Positive q uses the entered α/β and describes a standard shoulder. Negative q uses the negative of the entered α/β and describes an inverted shoulder. At q = 0, the RD response is linear and BED and EQD2 both equal the total physical dose.
 
@@ -104,6 +104,8 @@ Open **Clinical evaluation → Analysis** for the number of observations, means,
 
 When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points. The summary reports RD enclosing area as a percentage of LQ enclosing area where the ratio is defined, using the same observed prescriptions on both scales. [Cluster rule and area calculation](MATHEMATICS.md#enclosing-rectangles-and-clusters)
 
+The prostate set has six recorded local-control outcomes. Their mean RD EQD2 is 75.79 Gy, mean local control is 96.28%, and the linear fit has R² = 0.013. The shaded group contains 79.2 Gy in 44 fractions, 70 Gy in 28 fractions, 40 Gy in five fractions, and 38 Gy in four fractions.
+
 **Beta distribution mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% beta distribution interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. The analysis also reports the fit status. [Beta distribution model](MATHEMATICS.md#beta-regression)
 
 ### Robustness
@@ -122,7 +124,7 @@ In **Typography**, use **Bold title** and **Bold axis labels** independently for
 
 **File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
-Choose **File → Complete report…** or the **Complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 when available. Word and PDF embed the figures. LaTeX creates a subfolder containing `results.tex` and its vector PDF figures.
+Choose **File → Complete report…** or the **Complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 with the mean, linear fit, and shaded cluster where available. Word and PDF embed the figures. LaTeX creates a subfolder containing `results.tex` and its vector PDF figures.
 
 [Online manual](https://joliverapps.github.io/RD_Dq_Optimizer/)
 
@@ -132,7 +134,7 @@ Install the Python project to use `rd-eqd2-optimizer`, or substitute `python rd_
 
 ```sh
 rd-eqd2-optimizer --batch --dataset prostate --out results/prostate
-rd-eqd2-optimizer --batch --csv samples/prostate.csv --dq-start 0 --dq-end 50 --dq-step 0.01 --out results/csv
+rd-eqd2-optimizer --batch --csv samples/prostate.csv --out results/csv
 rd-eqd2-optimizer --batch --set "Prostate — 10 prescriptions" --out results/saved
 ```
 

@@ -205,6 +205,8 @@ Among eligible subgroups, the app chooses the one with the most observations, th
 
 The app then checks whether a more compact subgroup is separated by a gap within the selected group. This second search measures the adjacent gaps within the selected group and uses the same ranking, strict-majority requirement, and relative widths based on all observations. If a subgroup meets these conditions, the shaded rectangle encloses its observed minima and maxima. Otherwise, the rectangle encloses the original group.
 
+If the initial search finds no separated subgroup and both axes vary, the app also considers consecutive subgroups whose spans are at most half the full range on both axes. It uses the same ranking and strict-majority requirement.
+
 ### Beta regression
 
 With observed control expressed as a proportion, the model uses a beta distribution with conditional mean $\mu_i$ and common precision $\phi>0$.

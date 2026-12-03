@@ -656,6 +656,26 @@ def check_clinical_evaluation(app, folder):
     assert all(p.local_control_pct is None for p in
                app.PrescriptionStore(path, app.DEFAULT_SETS).get_set(record["id"])["prescriptions"])
 
+    previous_rates = {(79.2, 44): 97.0, (60.0, 20): 100 * 113 / 130, (40.0, 5): None}
+    previous_rows = [
+        replace(p, local_control_pct=previous_rates.get((p.total_gy, p.fractions), p.local_control_pct))
+        for p in app.PROSTATE_SET["prescriptions"]
+    ]
+    path = folder / "clinical-saved-preset.sqlite3"
+    previous = app.PrescriptionStore(path, {
+        app.PROSTATE_SET_NAME: {"alpha_beta": 1.5, "prescriptions": previous_rows},
+    })
+    with previous._connection() as con:
+        con.execute("INSERT INTO metadata VALUES ('prostate_local_control_seeded', '1')")
+    record = previous.find_set(app.PROSTATE_SET_NAME)
+    edited = [*previous_rows[:-1], replace(previous_rows[-1], local_control_pct=98.5)]
+    previous.save_set(record["name"], 1.8, edited, set_id=record["id"],
+                      reference_prescription=edited[-1])
+    saved = app.PrescriptionStore(path, app.DEFAULT_SETS).get_set(record["id"])
+    assert saved["prescriptions"] == [*app.PROSTATE_SET["prescriptions"][:-1], edited[-1]]
+    assert saved["alpha_beta"] == 1.8 and saved["reference_prescription"] == edited[-1]
+    assert app.PrescriptionStore(path, app.DEFAULT_SETS).get_set(record["id"]) == saved
+
     store = app.PrescriptionStore(folder / "clinical.sqlite3")
     grouped_rows = [app.Prescription(f"Example {i}", 2 * n, n, observed)
                     for i, (n, observed) in enumerate(((18, 38), (20, 79), (29, 74),
@@ -672,22 +692,29 @@ def check_clinical_evaluation(app, folder):
     np.testing.assert_array_equal(np.sort(cluster["indices"]), [2, 3, 4, 5])
     np.testing.assert_allclose(cluster["maximum"] - cluster["minimum"], [6, 11])
     np.testing.assert_allclose(cluster["area_percent"], 100)
-    # The seven manuscript outcomes include a tighter majority within the dose group.
-    updated_control = {(79.2, 44): 96.0, (40.0, 5): 96.4}
-    study_rows = [
-        replace(p, local_control_pct=updated_control.get((p.total_gy, p.fractions), p.local_control_pct))
-        for p in app.PROSTATE_SET["prescriptions"]
-    ]
-    study_set = {**app.PROSTATE_SET, "prescriptions": study_rows}
-    study_fit = app.analyze_selected([study_set], 0.01, 50.0, 0.01)["sets"][0]
-    study = app.build_analysis(study_fit)["clinical"]
-    np.testing.assert_array_equal(np.sort(study["cluster"]["indices"]), [1, 3, 5, 6])
+    study_fit = app.analyze_selected(
+        [app.PROSTATE_SET], app.DEFAULT_Q_START, app.DEFAULT_Q_END, app.DEFAULT_Q_STEP
+    )["sets"][0]
+    study_detail = app.build_analysis(study_fit)
+    study = study_detail["clinical"]
+    assert len(study["observations"]) == 6
+    np.testing.assert_allclose(study["mean"], [75.7924676, 96.2833333], atol=1e-5)
+    np.testing.assert_allclose(study["linear"]["r_squared"], 0.0128154, atol=1e-6)
+    np.testing.assert_array_equal(np.sort(study["cluster"]["indices"]), [1, 3, 4, 5])
     np.testing.assert_allclose(study["cluster"]["minimum"], [75.55224, 96.0], atol=1e-5)
     np.testing.assert_allclose(study["cluster"]["maximum"], [77.63659, 99.4], atol=1e-5)
+    np.testing.assert_allclose(study["cluster"]["area_percent"], 4.6573266, atol=1e-5)
+    study_fig = Figure()
+    app.draw_clinical_plot(study_fig, study)
+    axis = study_fig.axes[0]
+    assert len(axis.collections[0].get_offsets()) == 6 and len(axis.patches) == 1
+    np.testing.assert_allclose(axis.patches[0].get_bbox().extents,
+                               [75.55224, 96.0, 77.63659, 99.4], atol=1e-5)
+    assert len(axis.lines) == 2
     # A change of units and reversed control order must preserve membership.
     transformed = study["points"] * [0.001, -0.01] + [0, 1]
     indices = app._clinical_cluster(transformed[::-1])
-    np.testing.assert_array_equal(np.sort(len(transformed) - 1 - indices), [1, 3, 5, 6])
+    np.testing.assert_array_equal(np.sort(len(transformed) - 1 - indices), [1, 3, 4, 5])
     mean, lower, upper = app._beta_control_prediction(clinical["beta"], clinical["mean"][0])
     assert 0 < lower < mean < upper < 100
     selection = app.PrescriptionsSelection()
@@ -1551,7 +1578,10 @@ def run_checks(report_path, include_gui=True):
                 assert sample["alpha_beta"] == app.PROSTATE_ALPHA_BETA
                 assert app.reference_schedule(sample) == app.PROSTATE_SET["prescriptions"][0]
                 passed("Sample CSV matches the built-in prostate set")
-            result = app.analyze(1.5, 0.01, 50.0, 0.01, app.PROSTATE_SET["prescriptions"])
+            result = app.analyze(
+                1.5, app.DEFAULT_Q_START, app.DEFAULT_Q_END, app.DEFAULT_Q_STEP,
+                app.PROSTATE_SET["prescriptions"],
+            )
             i = result["idx"]
             # Expected calibration for the ten-prescription prostate set.
             np.testing.assert_allclose(result["q"][i], 3.4832728, atol=2e-5, rtol=0)

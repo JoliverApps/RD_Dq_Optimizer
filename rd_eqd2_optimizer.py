@@ -149,18 +149,18 @@ PROSTATE_SET = {
     "alpha_beta": PROSTATE_ALPHA_BETA,
     "prescriptions": [
         Prescription("Shared conventional reference", 78.00, 39, 91.6),
-        Prescription("RTOG 0126 IMRT", 79.20, 44, 97.0),
+        Prescription("RTOG 0126 IMRT", 79.20, 44, 96.0),
         Prescription("GETUG 06", 80.00, 40),
         Prescription("RTOG 0415 conventional", 73.80, 41, 95.3),
         Prescription("RTOG 0415 hypofractionated", 70.00, 28, 99.4),
-        Prescription("PROFIT hypofractionated", 60.00, 20, 86.92307692307692),
+        Prescription("PROFIT hypofractionated", 60.00, 20),
         Prescription("PACE-B control", 62.00, 20),
-        Prescription("Mantz SBRT", 40.00, 5),
+        Prescription("Mantz SBRT", 40.00, 5, 96.4),
         Prescription("HYPO-RT-PC ultrahypofractionated", 42.70, 7),
         Prescription("Fuller SBRT", 38.00, 4, 99.0),
     ],
 }
-DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = -50.0, 50.0, 0.001
+DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = 0.01, 50.0, 0.001
 DEFAULT_SETS = {PROSTATE_SET_NAME: PROSTATE_SET}
 # Self-contained, SQLite-backed one-to-many prescription storage.
 DEFAULT_DB_PATH = Path(
@@ -240,30 +240,47 @@ class PrescriptionStore:
 
     def _populate_prostate_local_control(self, con):
         marker = "prostate_local_control_seeded"
-        if con.execute("SELECT 1 FROM metadata WHERE key=?", (marker,)).fetchone():
+        seeded = con.execute("SELECT value FROM metadata WHERE key=?", (marker,)).fetchone()
+        if seeded is not None and seeded["value"] == "2":
             return
         prostate = con.execute("SELECT id FROM tumors WHERE name=?", (PROSTATE_SET_NAME,)).fetchone()
         if prostate is not None:
-            rows = [
+            rows = {
                 tuple(row)
                 for row in con.execute(
                     "SELECT name,total_gy,fractions FROM prescriptions "
-                    "WHERE tumor_id=? ORDER BY position,id",
+                    "WHERE tumor_id=?",
                     (prostate["id"],),
                 )
-            ]
-            if rows == [p.schedule_key for p in PROSTATE_SET["prescriptions"]]:
+            }
+            prescriptions = PROSTATE_SET["prescriptions"]
+            if rows == {p.schedule_key for p in prescriptions}:
+                # Match previous preset values so that edits to observations are preserved.
+                previous = {
+                    "RTOG 0126 IMRT": 97.0,
+                    "PROFIT hypofractionated": 100 * 113 / 130,
+                    "Mantz SBRT": None,
+                }
+                updates = [
+                    (p.local_control_pct, prostate["id"], *p.schedule_key, previous[p.name])
+                    for p in prescriptions if p.name in previous
+                ]
+                if seeded is None:
+                    updates.extend(
+                        (p.local_control_pct, prostate["id"], *p.schedule_key, None)
+                        for p in prescriptions if p.local_control_pct is not None
+                    )
                 con.executemany(
                     "UPDATE prescriptions SET local_control_pct=? "
                     "WHERE tumor_id=? AND name=? AND total_gy=? AND fractions=? "
-                    "AND local_control_pct IS NULL",
-                    [
-                        (p.local_control_pct, prostate["id"], *p.schedule_key)
-                        for p in PROSTATE_SET["prescriptions"]
-                        if p.local_control_pct is not None
-                    ],
+                    "AND local_control_pct IS ?",
+                    updates,
                 )
-        con.execute("INSERT INTO metadata(key,value) VALUES (?, '1')", (marker,))
+        con.execute(
+            "INSERT INTO metadata(key,value) VALUES (?, '2') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (marker,),
+        )
 
     def _seed_set(self, con, name, dataset):
         cursor = con.execute(
@@ -1762,8 +1779,8 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
     return analysis
 
 
-def _separated_clinical_group(points, minimum, widths, progress):
-    """Find the largest compact group separated on either axis."""
+def _compact_clinical_group(points, minimum, widths, progress, *, require_gap=True):
+    """Find the largest compact interval on either axis."""
     count = len(points)
     best = None
     best_score = None
@@ -1783,10 +1800,12 @@ def _separated_clinical_group(points, minimum, widths, progress):
                 if right < count:
                     gaps.append(ordered[right, axis] - ordered[right - 1, axis])
                 axis_span = ordered[right - 1, axis] - ordered[left, axis]
-                if not gaps or min(gaps) <= axis_span:
+                if require_gap and (not gaps or min(gaps) <= axis_span):
                     continue
                 span = np.ptp(ordered[left:right], axis=0)
-                if span[other] > 0.75 * widths[other]:
+                if require_gap and span[other] > 0.75 * widths[other]:
+                    continue
+                if not require_gap and np.any(span > 0.5 * widths):
                     continue
                 relative_span = np.divide(span, widths, out=np.zeros(2), where=widths > 0)
                 score = (-(right - left), np.prod(relative_span), np.sum(relative_span))
@@ -1796,17 +1815,21 @@ def _separated_clinical_group(points, minimum, widths, progress):
 
 
 def _clinical_cluster(points, progress=None):
-    """Refine a separated group while retaining a strict majority of all points."""
+    """Find a compact group while retaining a strict majority of all points."""
     count = len(points)
     minimum = max(3, count // 2 + 1)
     cluster = None
     if count > minimum:
         widths = np.ptp(points, axis=0)
-        cluster = _separated_clinical_group(
+        cluster = _compact_clinical_group(
             points, minimum, widths, _progress_span(progress, 0, .5)
         )
-        if cluster is not None and len(cluster) > minimum:
-            refined = _separated_clinical_group(
+        if cluster is None and np.all(widths > 0):
+            cluster = _compact_clinical_group(
+                points, minimum, widths, _progress_span(progress, .5, 1), require_gap=False
+            )
+        elif cluster is not None and len(cluster) > minimum:
+            refined = _compact_clinical_group(
                 points[cluster], minimum, widths, _progress_span(progress, .5, 1)
             )
             if refined is not None:
@@ -2367,11 +2390,13 @@ def _results_report_blocks(detail, figures):
          f"had a recorded local tumor control rate. Doses per fraction ranged from "
          f"{min(doses):.2f} to {max(doses):.2f} Gy."),
         ("heading", "Determination of Dq and EQD2 Agreement"),
-        ("table", "Selected prescriptions and their RD-derived EQD2 and BED.",
-         ("Prescription", "D (Gy)", "n", "d (Gy)", "RD EQD2 (Gy)", "RD BED (Gy)"),
+        ("table", "Selected prescriptions and their RD and LQ EQD2 and RD BED.",
+         ("Prescription", "D (Gy)", "n", "d (Gy)", "RD EQD2 (Gy)", "LQ EQD2 (Gy)", "RD BED (Gy)"),
          [(p["prescription"], number(p["D_Gy"]), str(p["n"]), number(p["d_Gy"]),
-           number(p["RD_EQD2_Gy"]), number(p["RD_BED_Gy"])) for p in rows]
+           number(p["RD_EQD2_Gy"]), number(p["LQ_EQD2_Gy"]), number(p["RD_BED_Gy"])) for p in rows]
          + [("Mean ± SD", "", "", "", f"{rd['mean']:.2f} ± {rd['SD']:.2f}",
+             f"{number(detail['models']['LQ']['mean'])} ± {number(detail['models']['LQ']['SD'])}"
+             if detail["models"]["LQ"]["mean"] is not None else "N/A",
              f"{mean(beds):.2f} ± {stdev(beds):.2f}")]),
     ]
     result = detail["source_result"]
@@ -2458,9 +2483,13 @@ def _results_report_blocks(detail, figures):
                        f"Dq = {flat['q_flat_Gy']:.4f} Gy with a sample SD of {flat['SD_Gy']:.2f} Gy."))
     blocks.append(("heading", "Clinical Evaluation"))
     if "clinical" in figures:
+        clinical = detail["clinical"]
         blocks.append(("figure", figures["clinical"],
             "Observed local tumor control versus RD-derived EQD2. Each circle represents one "
-            "prescription with a recorded rate. Labels give total dose in Gy and number of fractions."))
+            "prescription with a recorded rate. Labels give total dose in Gy and number of fractions. "
+            f"The dotted line marks mean local control ({clinical['mean'][1]:.2f}%)."
+            + (" The dashed line shows the unweighted linear fit." if clinical["linear"] else "")
+            + (" The shaded rectangle encloses the prescription cluster." if clinical["cluster"] else "")))
     else:
         blocks.append(("text", "The selected prescriptions have no recorded local tumor control rates."))
     return blocks
@@ -2471,6 +2500,7 @@ def _report_column_widths(count):
         2: (.67, .33),
         5: (.34, .14, .14, .14, .24),
         6: (.33, .10, .08, .10, .19, .20),
+        7: (.28, .09, .06, .08, .16, .16, .17),
     }[count]
 
 
@@ -2498,7 +2528,7 @@ def _write_report_latex(path, blocks):
                 fr">{{\centering\arraybackslash}}p{{{width * .91:.3f}\linewidth}}" for width in other
             ) + "@{}"
             header = " & ".join(rf"\textbf{{{_latex_escape(label)}}}" for label in headings) + r" \\"
-            lines.extend([r"\begingroup", r"\small", r"\setlength{\tabcolsep}{4pt}",
+            lines.extend([r"\begingroup", r"\small", r"\setlength{\tabcolsep}{3pt}",
                           rf"\begin{{longtable}}{{{columns}}}", rf"\caption{{{_latex_escape(caption)}}}\\",
                           r"\hline", header, r"\hline", r"\endfirsthead", r"\hline", header,
                           r"\hline", r"\endhead"])
@@ -2641,9 +2671,8 @@ def export_complete_report(analysis, destination, format_name, alpha_beta_values
         if detail["clinical"] is not None:
             _report_progress(progress, .83, "Rendering observed local tumor control")
             figures["clinical"] = scratch / ("clinical" + suffix)
-            clinical = dict(detail["clinical"], cluster=None, linear=None, beta=None)
-            export_clinical_plot(clinical, figures["clinical"], show_beta=False,
-                                 show_summary=False, show_mean=False)
+            export_clinical_plot(detail["clinical"], figures["clinical"],
+                                 show_beta=False, show_summary=False)
         blocks = _results_report_blocks(detail, figures)
         _report_progress(progress, .91, "Writing the Results report")
         filename = "results" + REPORT_FORMATS[format_name]
@@ -2912,7 +2941,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
 
 
 def draw_clinical_plot(
-    fig, clinical, show_beta=True, show_interval=False, show_labels=True, show_summary=True,
+    fig, clinical, show_beta=False, show_interval=False, show_labels=True, show_summary=True,
     style=None, *, show_mean=True
 ):
     """Plot observations, descriptive statistics, and the bounded beta trend."""
@@ -2929,7 +2958,7 @@ def draw_clinical_plot(
     height_px = fig.get_figheight() * fig.dpi
     bottom = 0.20 if show_summary else min(0.32, 100 / max(1, height_px))
     top = 0.88 if show_summary else 1 - min(0.28, 72 / max(1, height_px))
-    ax = fig.add_axes([0.10, bottom, 0.57 if show_summary else 0.85, top - bottom])
+    ax = fig.add_axes([0.14, bottom, 0.53 if show_summary else 0.81, top - bottom])
     eqd2, control = clinical["points"].T
     low, high = clinical["minimum"], clinical["maximum"]
     dose_grid = np.linspace(low[0], high[0], 160)
@@ -2941,14 +2970,16 @@ def draw_clinical_plot(
             Rectangle(cluster["minimum"], *span, facecolor="#cfe8e1",
                       edgecolor="#397c70", linewidth=1.2, label="Prescription cluster", zorder=1)
         )
-    ax.scatter(eqd2, control, s=44, color="#16384b", edgecolor="white", linewidth=0.7,
+    ax.scatter(eqd2, control, marker="o", s=44, color="#16384b", edgecolor="white", linewidth=0.7,
                label="Observed local control", zorder=5, clip_on=False)
     if show_mean:
         ax.axhline(clinical["mean"][1], color="#6b7785", linestyle=":", label="Observed mean")
     trend = clinical["linear"]
     if trend is not None:
         values = clinical["mean"][1] + trend["slope"] * (dose_grid - clinical["mean"][0])
-        ax.plot(dose_grid, values, color="#44566c", linestyle="--", label="Linear trend")
+        label = (rf"Linear fit ($R^2={trend['r_squared']:.3f}$)"
+                 if trend["r_squared"] is not None else "Linear fit")
+        ax.plot(dose_grid, values, color="#44566c", linestyle="--", label=label)
         y_ranges.append(values)
     if (show_beta or show_interval) and clinical["beta"]:
         beta_grid = dose_grid if low[0] < high[0] else low[0] + np.array([-0.8, 0.8])
@@ -3947,7 +3978,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     clinical_figure = Figure(figsize=(10, 6.4), dpi=100)
     clinical_canvas = FigureCanvasTkAgg(clinical_figure, master=clinical_plot)
     clinical_canvas.get_tk_widget().pack(fill="both", expand=True)
-    show_beta = tk.BooleanVar(value=True)
+    show_beta = tk.BooleanVar(value=False)
     show_interval = tk.BooleanVar(value=False)
     clinical_labels = tk.BooleanVar(value=True)
 
