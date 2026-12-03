@@ -560,6 +560,7 @@ def check_prescription_plot_labels(app, detail):
 
 
 def check_plot_presentation(app, detail):
+    import numpy as np
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -586,6 +587,35 @@ def check_plot_presentation(app, detail):
         statistics = entries[2 * index + 1]
         assert "SSE min" in statistics and "SD bounds" in statistics
         assert f"{result['q'][minimum]:.4f} Gy" in statistics
+
+    for location in ("lower center", "upper right"):
+        app.draw_range_plot(ax, {
+            "sets": curves, "method": "sse",
+            "plot_settings": {"legend_location": location, "legend_font": 17},
+        })
+        fig.canvas.draw()
+        legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
+        bounds = ax.get_window_extent()
+        assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
+        for dataset in curves:
+            result = dataset["result"]
+            positions = ax.transData.transform(np.column_stack((result["q"], result["sse"])))
+            gap = 6 * fig.dpi / 72
+            if location.startswith("lower"):
+                assert np.nanmin(positions[:, 1]) > legend.y1 + gap
+            else:
+                assert np.nanmax(positions[:, 1]) < legend.y0 - gap
+        for line in ax.lines:
+            if line.get_linestyle() == "--":
+                edge = line.get_window_extent(fig.canvas.get_renderer())
+                assert edge.y0 >= legend.y1 if location.startswith("lower") else edge.y1 <= legend.y0
+        assert min(ax.get_yticks()) >= 0
+    app.draw_range_plot(ax, {
+        "sets": curves, "method": "sse",
+        "plot_settings": {"show_curves": False, "show_bounds": False, "show_summary": False},
+    })
+    assert not ax.patches
+    assert all(line.get_marker() == "o" for line in ax.lines if line.get_visible())
 
     for kind, data, draw, display in (
         ("dispersion", detail, app.draw_dispersion_plot, dict(show_lq=True, show_ci=True)),
@@ -620,6 +650,7 @@ def check_plot_presentation(app, detail):
 
 
 def check_dispersion_overlays(app, detail):
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
     expected = {
@@ -641,6 +672,33 @@ def check_dispersion_overlays(app, detail):
             assert any(equation in text.get_text() for text in ax.texts) == (
                 option != f"show_{model.lower()}_trend"
             )
+    ax = app.draw_dispersion_plot(fig, detail, show_trend_equations=False)
+    assert len(ax.lines) == 4 and all("\\mathrm{EQD2}" not in text.get_text() for text in ax.texts)
+
+    scaled = [app.Prescription(row.name, row.total_gy / 10, row.fractions)
+              for row in app.PROSTATE_SET["prescriptions"]]
+    result = app.analyze(1.5, .01, 10, .1, scaled)
+    low_dose_detail = app.build_analysis({"name": "Low-dose schedules", "result": result})
+    fig = Figure(figsize=(6, 4.5), dpi=144)
+    FigureCanvasAgg(fig)
+    ax = app.draw_dispersion_plot(fig, low_dose_detail, reference=80)
+    fig.canvas.draw()
+    legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
+    bounds = ax.get_window_extent()
+    assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
+    for marker_set in ax.collections:
+        positions = ax.transData.transform(marker_set.get_offsets())
+        assert legend.y1 + 6 * fig.dpi / 72 < min(positions[:, 1])
+    assert ax.get_ylim()[0] < 0
+    assert min(ax.get_yticks()) >= 0
+
+    clinical = detail["clinical"]
+    for option, removed in zip(app.CLINICAL_OVERLAYS, ("Observed mean", "Linear fit", "Prescription cluster")):
+        app.draw_clinical_plot(fig, clinical, show_beta=True, show_interval=True, **{option: False})
+        ax = fig.axes[0]
+        labels = [entry.get_text() for entry in ax.get_legend().get_texts()]
+        assert len(labels) == 5 and not any(entry.startswith(removed) for entry in labels)
+        assert len(ax.collections) == 2
 
 
 def check_complete_report(app, folder):
@@ -1492,6 +1550,12 @@ def check_gui(app, db_path, result):
                 output_field(output, "File type").set("JPG")
                 output_field(output, "Resolution (PPI)").delete(0, "end")
                 output_field(output, "Resolution (PPI)").insert(0, "96")
+                clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
+                                     and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
+                assert len(clinical_overlays) == len(app.CLINICAL_OVERLAYS)
+                for control in clinical_overlays:
+                    assert control.instate(["selected"])
+                    control.invoke()
                 button("Preview…", output).invoke()
                 preview_dialog = dialog("Plot preview — Clinical evaluation")
                 assert not save_path.exists()
@@ -1505,7 +1569,11 @@ def check_gui(app, db_path, result):
                 output = dialog("Save plot — Clinical evaluation")
                 assert output_field(output, "File type").get() == "JPG"
                 assert output_field(output, "Resolution (PPI)").get() == "96"
+                clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
+                                     and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
+                assert all(w.instate(["!selected"]) for w in clinical_overlays)
                 button("Factory defaults", output).invoke()
+                assert all(w.instate(["selected"]) for w in clinical_overlays)
                 assert output_field(output, "File type").get() == "PDF"
                 assert output_field(output, "Resolution (PPI)").get() == "300"
                 button("Cancel", output).invoke()
@@ -1532,7 +1600,8 @@ def check_gui(app, db_path, result):
                             and w.cget("text") in app.DISPERSION_OVERLAYS.values()]
 
                 controls = overlay_controls(output)
-                assert len(controls) == 6 and all(w.instate(["selected"]) for w in controls)
+                assert len(controls) == len(app.DISPERSION_OVERLAYS)
+                assert all(w.instate(["selected"]) for w in controls)
                 for control in controls:
                     control.invoke()
                 dispersion_path = Path(db_path).with_name("dispersion-no-lines.pdf")
@@ -1855,9 +1924,9 @@ def run_checks(report_path, include_gui=True):
             check_prescription_plot_labels(app, details)
             passed("Prescription labels and clinical legend stay inside the plot without covering points")
             check_plot_presentation(app, details)
-            passed("Plot typography and Dq in the legend statistics")
+            passed("Plot typography, profile legend clearance, and Dq in the legend statistics")
             check_dispersion_overlays(app, details)
-            passed("Independent dispersion lines, band, legend, and trend equations")
+            passed("Dispersion legend clearance and independent dispersion and clinical overlays")
             check_complete_report(app, folder)
             passed("Complete Word, PDF, and LaTeX reports with calculated robustness")
             robustness = app.run_robustness(details)

@@ -124,7 +124,9 @@ The first tab, **Type & resolution**, sets the output format, resolution, and di
 
 In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot shows α/β and Dq in the RD statistics.
 
-For the dispersion plot, **Appearance** lets you hide the RD and LQ trend lines, the reference line, the two mean lines, and the RD standard deviation band individually.
+Each legend has space inside the axes, clear of the data. The optimization profile also lets you choose the legend position in **Appearance**.
+
+Use **Appearance** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
 
 **File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
