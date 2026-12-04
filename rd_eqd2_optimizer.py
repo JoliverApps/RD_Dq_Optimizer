@@ -694,7 +694,10 @@ DEFAULT_PLOT_TITLES = {
 }
 
 
-PLOT_FONTS = ("DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif", "monospace")
+PLOT_FONTS = (
+    "Computer Modern", "DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif",
+    "monospace",
+)
 PLOT_LINE_STYLES = ("-", "--", ":", "-.")
 PLOT_LINE_STYLE_LABELS = {
     "Default": "Plot default", "-": "Solid", "--": "Dashed", ":": "Dotted", "-.": "Dash-dot",
@@ -710,7 +713,7 @@ DEFAULT_PLOT_SETTINGS = {
     "title": "",
     "x_label": "",
     "y_label": "",
-    "show_title": True,
+    "show_title": False,
     "bold_title": True,
     "bold_axis_labels": False,
     "show_legend": True,
@@ -719,15 +722,15 @@ DEFAULT_PLOT_SETTINGS = {
     "show_bounds": True,
     "show_minimum": True,
     "show_summary": True,
-    "tight_crop": True,
+    "tight_crop": False,
     "width_in": 7.0,
-    "height_in": 5.25,
-    "font_family": "DejaVu Sans",
-    "title_font": 14.0,
-    "axis_font": 13.0,
-    "tick_font": 10.0,
-    "legend_font": 11.0,
-    "summary_font": 11.0,
+    "height_in": 5.3,
+    "font_family": "Computer Modern",
+    "title_font": 11.0,
+    "axis_font": 10.0,
+    "tick_font": 8.5,
+    "legend_font": 8.5,
+    "summary_font": 8.5,
     "line_width": 2.0,
     "minimum_size": 5.0,
     "bounds_alpha": 0.12,
@@ -735,7 +738,7 @@ DEFAULT_PLOT_SETTINGS = {
     "grid_alpha": 0.25,
     "grid_style": ":",
     "line_style": "-",
-    "legend_location": "upper left",
+    "legend_location": "lower right",
     "curve_color": "#1f77b4",
     "bounds_color": "",
     "y_min": "",
@@ -834,6 +837,26 @@ def normalized_plot_settings(values=None):
     if cfg["y_min"] != "" and cfg["y_max"] != "" and cfg["y_min"] >= cfg["y_max"]:
         raise ValueError("Y-axis minimum must be smaller than maximum.")
     return cfg
+
+
+def _plot_font(settings, size, *, bold=False):
+    from matplotlib.font_manager import FontProperties
+
+    family = settings["font_family"]
+    weight = "bold" if bold else "normal"
+    if family == "Computer Modern":
+        # Matplotlib ships the Roman faces under separate family names.
+        family = ["cmb10" if bold else "cmr10", "DejaVu Serif"]
+        return FontProperties(family=family, weight=weight, size=size, math_fontfamily="cm")
+    return FontProperties(family=family, weight=weight, size=size)
+
+
+def _style_plot_ticks(ax, settings):
+    font = _plot_font(settings, settings["tick_font"])
+    ax.tick_params(axis="both", labelsize=settings["tick_font"])
+    for axis in (ax.xaxis, ax.yaxis):
+        for label in (*axis.get_ticklabels(), axis.get_offset_text()):
+            label.set_fontproperties(font)
 
 
 def plot_title_for(result):
@@ -1491,7 +1514,7 @@ def draw_range_plot(ax, result):
     """Draw the chosen RD EQD2 criterion using the shared GUI/export settings."""
     from textwrap import fill
 
-    from matplotlib import rc_context, rcParams
+    from matplotlib import rcParams
     from matplotlib.colors import to_rgba
     from matplotlib.lines import Line2D
 
@@ -1508,128 +1531,114 @@ def draw_range_plot(ax, result):
     legend_handles = []
     summary_fonts = {}
     minima = []
-    with rc_context({"font.family": settings["font_family"]}):
-        for pos, dataset in enumerate(datasets):
-            r = dataset["result"]
-            values = r[metric]
-            i = r["idx"]
-            name = dataset["name"]
-            label = (
-                fill(name, width=42,
-                     break_long_words=False, break_on_hyphens=False)
-                + f" (α/β={r['ab']:g} Gy at q ≥ 0)"
-                if name else OPTIMIZATION_METHODS[method]
-            )
-            # Explicit colours prevent the second curve from reusing the first
-            # cycle colour when a custom first-curve colour is supplied.
-            color_arg = {"color": palette[pos % len(palette)]}
-            (line,) = ax.plot(
-                r["q"],
-                values,
-                label=label,
-                linewidth=settings["line_width"] or DEFAULT_PLOT_SETTINGS["line_width"],
-                linestyle=(DEFAULT_PLOT_SETTINGS["line_style"] if settings["line_style"] == "Default"
-                           else settings["line_style"]),
-                visible=settings["show_curves"],
-                **color_arg,
-            )
-            color = line.get_color()
-            bounds_color = settings["bounds_color"] or color
-            dq = float(r["q"][i])
-            handle = line if settings["show_curves"] else Line2D([], [], ls="none", label=label)
-            if settings["show_minimum"]:
-                (marker,) = ax.plot(
-                    [dq],
-                    [values[i]],
-                    marker="o",
-                    linestyle="None",
-                    zorder=5,
-                    markersize=settings["minimum_size"],
-                    color=color,
-                )
-                minima.append((dq, values[i]))
-                if not settings["show_curves"]:
-                    marker.set_label(label)
-                    handle = marker
-            legend_handles.append(handle)
-            bound_measure = "range" if r["profile_measure"] == "range" else "SD"
-            bound_label = f"Profile bounds ({r['bound_pct']:g}% above minimum {bound_measure})"
-            lower, upper = r["profile_bounds"]
-            if lower is not None and upper is not None and settings["show_bounds"]:
-                ax.axvspan(lower, upper, alpha=settings["bounds_alpha"], color=bounds_color, zorder=0)
-                for edge in (lower, upper):
-                    ax.axvline(edge, ls="--", lw=settings["bounds_width"],
-                               alpha=0.7, color=bounds_color, zorder=1)
-            if settings["show_summary"]:
-                minimum_label = {"sse": "Minimum sum of squared deviations",
-                                 "sd": "Minimum sample SD", "range": "Minimum EQD2 range"}[method]
-                objective_unit = " Gy²" if method == "sse" else " Gy"
-                interval = (
-                    f"{lower:.3f}–{upper:.3f} Gy"
-                    if lower is not None and upper is not None
-                    else "Outside search interval"
-                )
-                legend_handles.append(Line2D([], [], linestyle="None", marker="None", label=(
-                    rf"$D_q$ = {dq:.4f} Gy" + "\n"
-                    f"{minimum_label} = {values[i]:.3f}{objective_unit}\n"
-                    f"{bound_label} = {interval}"
-                )))
-                summary_fonts[len(legend_handles) - 1] = settings["summary_font"]
-        ax.set_xlabel(
-            settings["x_label"] or PLOT_Q_LABEL,
-            fontsize=settings["axis_font"],
-            fontweight="bold" if settings["bold_axis_labels"] else "normal",
-            fontfamily=settings["font_family"],
+    for pos, dataset in enumerate(datasets):
+        r = dataset["result"]
+        values = r[metric]
+        i = r["idx"]
+        name = dataset["name"]
+        label = (
+            fill(name, width=42,
+                 break_long_words=False, break_on_hyphens=False)
+            + f" (α/β={r['ab']:g} Gy at q ≥ 0)"
+            if name else OPTIMIZATION_METHODS[method]
         )
-        ax.set_ylabel(
-            settings["y_label"] or PLOT_Y_LABELS[method],
-            fontsize=settings["axis_font"],
-            fontweight="bold" if settings["bold_axis_labels"] else "normal",
-            fontfamily=settings["font_family"],
+        # Explicit colours prevent the second curve from reusing the first
+        # cycle colour when a custom first-curve colour is supplied.
+        color_arg = {"color": palette[pos % len(palette)]}
+        (line,) = ax.plot(
+            r["q"],
+            values,
+            label=label,
+            linewidth=settings["line_width"] or DEFAULT_PLOT_SETTINGS["line_width"],
+            linestyle=(DEFAULT_PLOT_SETTINGS["line_style"] if settings["line_style"] == "Default"
+                       else settings["line_style"]),
+            visible=settings["show_curves"],
+            **color_arg,
         )
-        if settings["show_title"]:
-            ax.set_title(
-                plot_title_for(result),
-                fontsize=settings["title_font"],
-                fontweight="bold" if settings["bold_title"] else "normal",
-                fontfamily=settings["font_family"],
+        color = line.get_color()
+        bounds_color = settings["bounds_color"] or color
+        dq = float(r["q"][i])
+        handle = line if settings["show_curves"] else Line2D([], [], ls="none", label=label)
+        if settings["show_minimum"]:
+            (marker,) = ax.plot(
+                [dq],
+                [values[i]],
+                marker="o",
+                linestyle="None",
+                zorder=5,
+                markersize=settings["minimum_size"],
+                color=color,
             )
-        else:
-            ax.set_title("")
-        ax.tick_params(axis="both", labelsize=settings["tick_font"])
-        for label in (*ax.get_xticklabels(), *ax.get_yticklabels()):
-            label.set_fontfamily(settings["font_family"])
-        if settings["show_grid"]:
-            ax.grid(True, alpha=settings["grid_alpha"], linestyle=settings["grid_style"])
-        start = min(
-            float(ds["result"].get("search_start", ds["result"]["q"][0])) for ds in datasets
+            minima.append((dq, values[i]))
+            if not settings["show_curves"]:
+                marker.set_label(label)
+                handle = marker
+        legend_handles.append(handle)
+        bound_measure = "range" if r["profile_measure"] == "range" else "SD"
+        bound_label = f"Profile bounds ({r['bound_pct']:g}% above minimum {bound_measure})"
+        lower, upper = r["profile_bounds"]
+        if lower is not None and upper is not None and settings["show_bounds"]:
+            ax.axvspan(lower, upper, alpha=settings["bounds_alpha"], color=bounds_color, zorder=0)
+            for edge in (lower, upper):
+                ax.axvline(edge, ls="--", lw=settings["bounds_width"],
+                           alpha=0.7, color=bounds_color, zorder=1)
+        if settings["show_summary"]:
+            minimum_label = {"sse": "Minimum sum of squared deviations",
+                             "sd": "Minimum sample SD", "range": "Minimum EQD2 range"}[method]
+            objective_unit = " Gy²" if method == "sse" else " Gy"
+            interval = (
+                f"{lower:.3f}–{upper:.3f} Gy"
+                if lower is not None and upper is not None
+                else "Outside search interval"
+            )
+            legend_handles.append(Line2D([], [], linestyle="None", marker="None", label=(
+                rf"$D_q$ = {dq:.4f} Gy" + "\n"
+                f"{minimum_label} = {values[i]:.3f}{objective_unit}\n"
+                f"{bound_label} = {interval}"
+            )))
+            summary_fonts[len(legend_handles) - 1] = settings["summary_font"]
+    axis_font = _plot_font(settings, settings["axis_font"], bold=settings["bold_axis_labels"])
+    ax.set_xlabel(settings["x_label"] or PLOT_Q_LABEL, fontproperties=axis_font)
+    ax.set_ylabel(settings["y_label"] or PLOT_Y_LABELS[method], fontproperties=axis_font)
+    if settings["show_title"]:
+        ax.set_title(
+            plot_title_for(result),
+            fontproperties=_plot_font(settings, settings["title_font"], bold=settings["bold_title"]),
         )
-        stop = max(float(ds["result"].get("search_end", ds["result"]["q"][-1])) for ds in datasets)
-        if start == stop:
-            padding = max(1.0, abs(start)) * 0.05
-            ax.set_xlim(start - padding, stop + padding)
-        else:
-            ax.set_xlim(start, stop)
-        low, high = settings["y_min"], settings["y_max"]
-        if low != "" or high != "":
-            current = ax.get_ylim()
-            ax.set_ylim(
-                bottom=low if low != "" else current[0], top=high if high != "" else current[1]
-            )
-        ax.xaxis.labelpad = 10
-        bottom = max(0.15, (ax.xaxis.labelpad + settings["tick_font"] +
-                            settings["axis_font"] + 12) / (72 * max(1, ax.figure.get_figheight())))
-        if not settings["show_title"]:
-            top = 0.965
-        else:
-            top = (
-                0.85
-                if settings["title_font"] >= 22
-                else (0.88 if settings["title_font"] >= 15 else 0.91)
-            )
-        ax.figure.subplots_adjust(left=0.14, right=0.975, top=top, bottom=min(0.48, bottom))
-        if settings["show_legend"]:
-            _place_profile_legend(ax, legend_handles, summary_fonts, minima, settings)
+    else:
+        ax.set_title("")
+    if settings["show_grid"]:
+        ax.grid(True, alpha=settings["grid_alpha"], linestyle=settings["grid_style"])
+    start = min(
+        float(ds["result"].get("search_start", ds["result"]["q"][0])) for ds in datasets
+    )
+    stop = max(float(ds["result"].get("search_end", ds["result"]["q"][-1])) for ds in datasets)
+    if start == stop:
+        padding = max(1.0, abs(start)) * 0.05
+        ax.set_xlim(start - padding, stop + padding)
+    else:
+        ax.set_xlim(start, stop)
+    low, high = settings["y_min"], settings["y_max"]
+    if low != "" or high != "":
+        current = ax.get_ylim()
+        ax.set_ylim(
+            bottom=low if low != "" else current[0], top=high if high != "" else current[1]
+        )
+    _style_plot_ticks(ax, settings)
+    ax.xaxis.labelpad = 10
+    bottom = max(0.15, (ax.xaxis.labelpad + settings["tick_font"] +
+                        settings["axis_font"] + 12) / (72 * max(1, ax.figure.get_figheight())))
+    if not settings["show_title"]:
+        top = 0.965
+    else:
+        top = (
+            0.85
+            if settings["title_font"] >= 22
+            else (0.88 if settings["title_font"] >= 15 else 0.91)
+        )
+    ax.figure.subplots_adjust(left=0.14, right=0.975, top=top, bottom=min(0.48, bottom))
+    if settings["show_legend"]:
+        _place_profile_legend(ax, legend_handles, summary_fonts, minima, settings)
 
 
 # Detailed post-optimization analysis, shared by the GUI and exports.
@@ -2741,7 +2750,7 @@ def _place_profile_legend(ax, handles, summary_fonts, minima, settings):
 
     def make_legend(location, scale, anchor=None):
         legend = ax.legend(handles=handles, loc=location, bbox_to_anchor=anchor,
-                           fontsize=settings["legend_font"] * scale)
+                           prop=_plot_font(settings, settings["legend_font"] * scale))
         for index, size in summary_fonts.items():
             legend.get_texts()[index].set_fontsize(size * scale)
         return legend
@@ -2780,7 +2789,7 @@ def _place_profile_legend(ax, handles, summary_fonts, minima, settings):
         make_legend("upper left", scale, (1, 1))
 
 
-def _label_plot_points(ax, points):
+def _label_plot_points(ax, points, style):
     """Place point labels inside the axes, avoiding other labels and the legend."""
     from matplotlib.text import Text
     from matplotlib.transforms import Bbox
@@ -2788,6 +2797,7 @@ def _label_plot_points(ax, points):
     points = list(points)
     if not points:
         return
+    font = _plot_font(style, 8)
     fig = ax.figure
     renderer = _figure_renderer(fig)
     scale = fig.dpi / 72
@@ -2808,7 +2818,7 @@ def _label_plot_points(ax, points):
             for old_label, old_anchor in placed
         ):
             continue
-        text = Text(text=label, fontsize=8)
+        text = Text(text=label, fontproperties=font)
         text.set_figure(fig)
         extent = text.get_window_extent(renderer)
         width, height = extent.width + 3 * scale, extent.height + 3 * scale
@@ -2831,7 +2841,7 @@ def _label_plot_points(ax, points):
         offset = (center - anchor) / scale
         annotation = ax.annotate(
             label, (x, y), xytext=offset, textcoords="offset points",
-            ha="center", va="center", fontsize=8, color=color, zorder=7,
+            ha="center", va="center", fontproperties=font, color=color, zorder=7,
             clip_on=True, annotation_clip=True,
             bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.8},
             arrowprops={"arrowstyle": "-", "color": color, "lw": 0.5,
@@ -2953,7 +2963,6 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     ax.set_ylabel(DISPERSION_Y_LABEL)
     ax.set_xlabel(DISPERSION_X_LABEL)
     ax.xaxis.set_label_coords(0.5, -0.10)
-    ax.tick_params(axis="both", labelsize=10)
     fig.suptitle(style["title"], y=0.98)
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles, strict=True))
@@ -2976,7 +2985,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     if style["show_legend"]:
         extent = _plot_y_extent(y_ranges)
         legend = _place_plot_legend(
-            ax, ((d.min(), d.max()), extent), style["legend_font"], style["legend_location"],
+            ax, ((d.min(), d.max()), extent), style,
             handles=[by_label[label] for label in order if label in by_label],
         )
         if extent[0] >= 0 and style["y_min"] == "":
@@ -3002,21 +3011,21 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
                     )
             _place_dispersion_stats(ax, "\n".join(lines), [(x, y) for _, x, y, _ in points], legend, style)
         if show_labels:
-            _label_plot_points(ax, points)
+            _label_plot_points(ax, points, style)
     return ax
 
 
 def _place_dispersion_stats(ax, content, observations, legend, style):
     from matplotlib.transforms import Bbox
 
-    style = style or {}
     renderer = _figure_renderer(ax.figure)
     bounds = ax.get_window_extent(renderer)
     marker_pad = renderer.points_to_pixels(style.get("minimum_size", 8) / 2 + 4)
     markers = [Bbox.from_bounds(x - marker_pad, y - marker_pad, 2 * marker_pad, 2 * marker_pad)
                for x, y in ax.transData.transform(observations)]
     legend_box = legend.get_window_extent(renderer).padded(renderer.points_to_pixels(4)) if legend else None
-    text = ax.text(0, 0, content, transform=ax.transAxes, fontsize=style.get("summary_font", 10),
+    text = ax.text(0, 0, content, transform=ax.transAxes,
+                   fontproperties=_plot_font(style, style["summary_font"]),
                    linespacing=1.2, zorder=6,
                    bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 2.0})
     size = text.get_window_extent(renderer)
@@ -3052,13 +3061,14 @@ def _hide_negative_ticks(ax):
         ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
 
 
-def _place_plot_legend(ax, extent, fontsize, location, *, handles=None):
+def _place_plot_legend(ax, extent, style, *, handles=None):
     """Reserve space on the selected edge, clear of the plotted observations."""
     from matplotlib.transforms import Bbox, TransformedBbox
 
     renderer = _figure_renderer(ax.figure)
     bounds = ax.get_window_extent(renderer)
     limits = (ax.get_xlim(), ax.get_ylim())
+    location = style["legend_location"]
     if location == "best":
         candidates = ((1, 0, "lower center"), (1, 1, "upper center"),
                       (0, 0, "center left"), (0, 1, "center right"))
@@ -3076,7 +3086,8 @@ def _place_plot_legend(ax, extent, fontsize, location, *, handles=None):
         return view[1] - ends[0] if at_end else ends[1] - view[0]
 
     def make_legend(count, scale):
-        return ax.legend(handles=handles, loc=location, ncol=count, fontsize=fontsize * scale,
+        font = _plot_font(style, style["legend_font"] * scale)
+        return ax.legend(handles=handles, loc=location, ncol=count, prop=font,
                          facecolor="white", framealpha=1, edgecolor="#dce4e8")
 
     # Keep the requested font if either layout fits. On small axes, use the layout
@@ -3190,31 +3201,30 @@ def draw_clinical_plot(
     fig.suptitle(CLINICAL_TITLE, y=0.975)
     if show_summary:
         stats = clinical_basic_summary(clinical)
-        fig.text(0.70, 0.87, "Clinical summary", fontsize=11, fontweight="bold", va="top")
+        fig.text(0.70, 0.87, "Clinical summary", va="top",
+                 fontproperties=_plot_font(style, 11, bold=True))
         fig.text(0.70, 0.82, "\n".join(f"{key}\n{value}" for key, value in stats),
-                 fontsize=8.5, va="top", linespacing=1.05)
+                 fontproperties=_plot_font(style, style["summary_font"]), va="top", linespacing=1.05)
     _apply_analysis_plot_style(fig, ax, style)
     if style["show_legend"]:
-        _place_plot_legend(ax, (x_extent, extent), style["legend_font"], style["legend_location"])
+        _place_plot_legend(ax, (x_extent, extent), style)
     y_min, y_max = ax.get_ylim()
     if (y_min < 0 or y_max > 100) and max(0, y_min) < min(100, y_max):
         ticks = MaxNLocator(nbins=7).tick_values(max(0, y_min), min(100, y_max))
         ax.yaxis.set_major_locator(FixedLocator(ticks[(ticks >= 0) & (ticks <= 100)]))
     if show_labels:
         _label_plot_points(ax, [(f"{row['D_Gy']:g}/{row['n']}", x, y, color)
-                                  for row, x, y in zip(clinical["observations"], eqd2, control, strict=True)])
+                               for row, x, y in zip(clinical["observations"], eqd2, control, strict=True)],
+                           style)
 
 
 def _apply_analysis_plot_style(fig, axis, style):
-    if style is None:
-        return
     title = fig.texts[0]
-    title.set(text=style["title"], fontsize=style["title_font"], visible=style["show_title"],
-              fontweight="bold" if style["bold_title"] else "normal")
+    title.set(text=style["title"], visible=style["show_title"],
+              fontproperties=_plot_font(style, style["title_font"], bold=style["bold_title"]))
+    axis_font = _plot_font(style, style["axis_font"], bold=style["bold_axis_labels"])
     for label, text in ((axis.xaxis.label, style["x_label"]), (axis.yaxis.label, style["y_label"])):
-        label.set(text=text, fontsize=style["axis_font"],
-                  fontweight="bold" if style["bold_axis_labels"] else "normal")
-    axis.tick_params(axis="both", labelsize=style["tick_font"])
+        label.set(text=text, fontproperties=axis_font)
     if any(style[key] != "" for key in ("y_min", "y_max")):
         low, high = axis.get_ylim()
         low = low if style["y_min"] == "" else style["y_min"]
@@ -3222,6 +3232,7 @@ def _apply_analysis_plot_style(fig, axis, style):
         if low >= high:
             raise ValueError("Vertical minimum must be smaller than vertical maximum.")
         axis.set_ylim(low, high)
+    _style_plot_ticks(axis, style)
     for line in axis.lines:
         if style["line_style"] != "Default":
             line.set_linestyle(style["line_style"])
@@ -3231,12 +3242,9 @@ def _apply_analysis_plot_style(fig, axis, style):
         axis.grid(True, linestyle=style["grid_style"], alpha=style["grid_alpha"])
     else:
         axis.grid(False)
-    for summary in (*axis.texts, *fig.texts[1:]):
-        if summary.get_fontweight() != "bold":
-            summary.set_fontsize(style["summary_font"])
 
 
-def _export_analysis_plot(data, filename, ppi, draw, size, style=None, **options):
+def _export_analysis_plot(kind, data, filename, ppi, style=None, **options):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -3244,13 +3252,12 @@ def _export_analysis_plot(data, filename, ppi, draw, size, style=None, **options
     path = Path(filename)
     if path.suffix.lower() not in IMAGE_EXTENSIONS:
         raise ValueError("Image format must be PDF, JPG, PNG, EPS, or SVG.")
-    from matplotlib import rc_context
-
-    size = (style["width_in"], style["height_in"]) if style else size
-    fig = Figure(figsize=size, dpi=100)
+    if style is None:
+        style = plot_output_defaults(kind, data, options)
+    fig = Figure(figsize=(style["width_in"], style["height_in"]), dpi=100)
     FigureCanvasAgg(fig)
-    with rc_context({"font.family": style["font_family"]} if style else {}):
-        draw(fig, data, style=style, **options)
+    draw = draw_dispersion_plot if kind == "dispersion" else draw_clinical_plot
+    draw(fig, data, style=style, **options)
     if path.suffix.lower() == ".eps":
         for axis in fig.axes:
             for line in axis.get_xgridlines() + axis.get_ygridlines():
@@ -3266,17 +3273,17 @@ def _export_analysis_plot(data, filename, ppi, draw, size, style=None, **options
                 axis.get_legend().get_frame().set_alpha(1)
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=int(ppi), facecolor="white",
-                bbox_inches="tight" if style is None or style["tight_crop"] else None, pad_inches=0.08)
+                bbox_inches="tight" if style["tight_crop"] else None, pad_inches=0.08)
     fig.clear()
 
 
 def export_dispersion_plot(a, filename, ppi=DEFAULT_PLOT_PPI, **options):
     options.setdefault("reference", a["reference"])
-    _export_analysis_plot(a, filename, ppi, draw_dispersion_plot, DEFAULT_PLOT_SIZE, **options)
+    _export_analysis_plot("dispersion", a, filename, ppi, **options)
 
 
 def export_clinical_plot(clinical, filename, ppi=DEFAULT_PLOT_PPI, **options):
-    _export_analysis_plot(clinical, filename, ppi, draw_clinical_plot, DEFAULT_PLOT_SIZE, **options)
+    _export_analysis_plot("clinical", clinical, filename, ppi, **options)
 
 
 PLOT_NAMES = {
@@ -3335,7 +3342,7 @@ def plot_output_defaults(kind, data=None, display=None):
         style = {key: value for key, value in DEFAULT_PLOT_SETTINGS.items()
                  if key not in ("show_curves", "show_bounds", "show_minimum",
                                 "bounds_color", "bounds_width", "bounds_alpha")}
-        style.update(show_labels=display.get("show_labels", True), legend_location="lower center",
+        style.update(show_labels=display.get("show_labels", True),
                      line_style="Default", line_width="", minimum_size=7.75 if kind == "dispersion" else 6.63,
                      curve_color="#1f77b4" if kind == "dispersion" else "#16384b",
                      grid_alpha=0.25 if kind == "dispersion" else 1.0)
@@ -3592,15 +3599,13 @@ def _render_plot_output(kind, data, display, settings, filename):
     if kind == "profile":
         export_image(dict(data, plot_settings=settings), filename, ppi=ppi)
         return
-    draw = draw_dispersion_plot if kind == "dispersion" else draw_clinical_plot
     options = dict(display)
     for key in ("show_lq", "show_ci", "show_beta", "show_interval", "show_labels", "show_summary"):
         if key in settings:
             options[key] = settings[key]
     overlays = DISPERSION_OVERLAYS if kind == "dispersion" else CLINICAL_OVERLAYS
     options.update({key: settings[key] for key in overlays if key in settings})
-    _export_analysis_plot(data, filename, ppi, draw, DEFAULT_PLOT_SIZE,
-                          style=settings, **options)
+    _export_analysis_plot(kind, data, filename, ppi, style=settings, **options)
 
 
 def plot_output_dialog(parent, kind, data, display, settings_path, printing=False):
