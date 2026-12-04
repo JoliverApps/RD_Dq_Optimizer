@@ -563,13 +563,15 @@ def check_plot_presentation(app, detail):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    factory = {"format": "PDF", "ppi": 600, "width_in": 7, "height_in": 5.25,
-               "tight_crop": True, "show_title": True, "title_font": 14, "axis_font": 13,
-               "tick_font": 10, "legend_font": 11, "summary_font": 11, "bold_title": True,
-               "bold_axis_labels": False}
+    factory = {"format": "PDF", "ppi": 600, "width_in": 7, "height_in": 5.3,
+               "tight_crop": False, "show_title": False, "font_family": "Computer Modern",
+               "title_font": 11, "axis_font": 10, "tick_font": 8.5, "legend_font": 8.5,
+               "summary_font": 8.5, "bold_title": True, "bold_axis_labels": False,
+               "show_grid": True, "show_legend": True, "legend_location": "lower right"}
     for kind in app.PLOT_NAMES:
         defaults = app.plot_output_defaults(kind)
         assert {key: defaults[key] for key in factory} == factory
+        assert defaults["show_summary"] == (kind != "clinical")
 
     full = detail["source_result"]
     boundary = app.analyze(1.5, 0, 1, 0.05, full["schedules"])
@@ -578,7 +580,7 @@ def check_plot_presentation(app, detail):
     FigureCanvasAgg(fig)
     ax = fig.add_subplot(111)
     app.draw_range_plot(ax, {
-        "sets": curves, "method": "sse", "plot_settings": {"bold_title": True},
+        "sets": curves, "method": "sse", "plot_settings": {"show_title": True},
     })
     fig.canvas.draw()
     legend = ax.get_legend()
@@ -586,6 +588,9 @@ def check_plot_presentation(app, detail):
     assert len(entries) == 4 and not ax.texts
     assert sum(line.get_marker() == "o" for line in ax.lines) == len(curves)
     assert ax.title.get_fontweight() == "bold" and ax.xaxis.label.get_fontweight() == "normal"
+    assert ax.title.get_fontfamily()[0] == "cmb10"
+    assert ax.xaxis.label.get_fontfamily()[0] == "cmr10"
+    assert ax.xaxis.label.get_math_fontfamily() == "cm"
     for index, curve in enumerate(curves):
         result = curve["result"]
         minimum = result["idx"]
@@ -632,7 +637,11 @@ def check_plot_presentation(app, detail):
         draw(fig, data, style=style, **display)
         ax = fig.axes[0]
         assert fig.texts[0].get_fontweight() == "normal"
+        assert not fig.texts[0].get_visible()
         assert ax.xaxis.label.get_fontweight() == ax.yaxis.label.get_fontweight() == "bold"
+        assert ax.xaxis.label.get_fontfamily()[0] == "cmb10"
+        assert ax.get_xticklabels()[0].get_fontfamily()[0] == "cmr10"
+        assert ax.get_legend().get_texts()[0].get_fontfamily()[0] == "cmr10"
         assert "subtitle" not in defaults and not ax.get_title()
         if kind == "dispersion":
             stats = [text.get_text() for text in ax.texts if text.get_gid() != "prescription-label"]
@@ -1636,7 +1645,9 @@ def check_gui(app, db_path, result):
                 assert not save_path.exists()
                 assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
                 assert float(output_field(output, "Width (in)").get()) == 7
-                assert float(output_field(output, "Height (in)").get()) == 5.25
+                assert float(output_field(output, "Height (in)").get()) == 5.3
+                assert output_field(output, "Font family").get() == "Computer Modern"
+                assert output_field(output, "Legend position").get() == "Lower right"
                 output_field(output, "File format").set("JPG")
                 resolution = output_field(output, "Raster resolution (ppi)")
                 resolution.delete(0, "end")
@@ -1670,6 +1681,8 @@ def check_gui(app, db_path, result):
                 assert all(w.instate(["selected"]) for w in clinical_overlays)
                 assert output_field(output, "File format").get() == "PDF"
                 assert output_field(output, "Raster resolution (ppi)").get() == "600"
+                assert output_field(output, "Font family").get() == "Computer Modern"
+                assert output_field(output, "Tick label font size (pt)").get() == "8.5"
                 button("Cancel", output).invoke()
 
                 def inspect_print(parent, path, title):

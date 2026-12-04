@@ -122,7 +122,7 @@ In either window, display a plot and choose **File → Save plot…** (**Ctrl+S*
 
 Every plot uses **Output**, **Titles & axes**, **Typography**, and **Appearance** for shared settings. The **Plot-specific** tab holds the controls for the active figure. The preview updates alongside the settings as you edit. Choose **Save plot…** to select a filename or **Print plot…** to open the operating system’s print dialog. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
 
-The default output is a cropped PDF from a 7 × 5.25 in figure at 600 ppi. The title is shown in bold at 14 pt. Axis labels use regular weight at 13 pt, tick labels use 10 pt, and the legend and statistics use 11 pt. Numeric fields accept numbers and check the allowed range when you apply the settings. File formats, font families, positions, and line styles use dropdowns.
+The default output is a 7 × 5.3 in PDF at 600 ppi with cropping off. Plots use Computer Modern, with regular 10 pt axis labels and 8.5 pt ticks, legend text, and statistics. The title is hidden by default and uses bold 11 pt text when enabled. The grid and legend are shown, with the legend placed at the lower right where space permits. Numeric fields accept numbers and check the allowed range when you apply the settings. File formats, font families, positions, and line styles use dropdowns.
 
 Suggested filenames describe the selected output, for example `RDAndLQEQD2VersusDosePerFraction.pdf` or `ObservedLocalTumorControlVersusRDEQD2.pdf`.
 
