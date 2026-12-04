@@ -102,7 +102,7 @@ The LQ comparison uses the signed α/β of the fitted branch, or the entered pos
 
 Open **Clinical evaluation → Analysis** for the number of observations, means, ranges, and the linear trend with R² when defined. Open **Clinical evaluation → Plot** to see one point for each checked prescription with a recorded outcome, with its fitted RD EQD2 on the horizontal axis and observed local control on the vertical axis. All checked prescriptions contribute to the Dq calibration through their doses and fraction counts. Each recorded outcome carries equal weight in the clinical analysis.
 
-The plot leaves room for the legend inside the axes, below the lowest observed local control.
+By default, the plot leaves space for its legend below the lowest observed local control. Use **Legend position** to move it to another edge or corner.
 
 The summary reports the RD and LQ EQD2 spans in Gy and the LQ-to-RD span ratio for the same prescriptions. When a compact majority subgroup meets the cluster rule, a shaded rectangle encloses its points and the summary reports its spans separately. [EQD2 spans and cluster rule](MATHEMATICS.md#enclosing-rectangles-and-clusters)
 
@@ -120,15 +120,15 @@ For sets with at least three checked prescriptions, **Leave-one-out** refits Dq 
 
 In either window, display a plot and choose **File → Save plot…** (**Ctrl+S**) or **File → Print plot…** (**Ctrl+P**). To work with the clinical figure, select **Clinical evaluation → Plot**. Both commands are disabled when the current view contains no plot.
 
-The first tab, **Type & resolution**, sets the output format, resolution, and dimensions. The other tabs control the title and axes, typography, and appearance. Choose **Preview…** to inspect the figure, then **Save plot…** to choose a filename. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
+Every plot uses **Type & resolution**, **Titles & axes**, **Typography**, and **Appearance** for shared settings. The **Plot-specific** tab holds the controls for the active figure. Choose **Preview…** to inspect the figure, then **Save plot…** to choose a filename. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
 
-In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot shows α/β and Dq in the RD statistics.
+In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot groups α/β, Dq, and the visible trend equations in the RD statistics box. Set its preferred position with **Stats location** on the **Plot-specific** tab.
 
-The dispersion and clinical plots reserve space for their legends below the observations. The optimization profile uses its usual axis scale and keeps its legend clear of the marked minima. Choose a preferred position in **Appearance**.
+Use **Legend position** in **Appearance** to choose **best**, an edge, or a corner. The dispersion and clinical plots make room for the legend at the chosen edge. The optimization profile keeps its usual axis scale and moves the legend when needed to clear the marked minima. This tab also controls data line style and width, marker size, primary series color, and grid appearance.
 
-Choose **View → Standardize plots…** in either window to apply shared export and print settings across all three plots. Fill in the settings you want to change, including typography, output dimensions, or legend visibility. Blank fields preserve each plot's current settings. The batch window opens blank each time. To change one plot, use its **Save plot…** or **Print plot…** dialog.
+Choose **Edit → Standardize plots…** in either window to apply shared export and print settings across all three plots. Every field starts blank. Fill in the settings you want to change, including **Show title** and **Legend position**. Edit the title text, axis labels, and other plot-specific settings in each plot’s **Save plot…** or **Print plot…** dialog.
 
-Use **Appearance** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
+Use **Plot-specific** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
 
 **File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 

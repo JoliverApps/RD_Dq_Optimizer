@@ -591,7 +591,7 @@ def check_plot_presentation(app, detail):
         "sets": curves, "method": "sse", "plot_settings": {"show_legend": False},
     })
     original_limits = ax.get_ylim()
-    for location in ("lower left", "lower center", "upper right", "best"):
+    for location in app.PLOT_POSITIONS:
         app.draw_range_plot(ax, {
             "sets": curves, "method": "sse",
             "plot_settings": {"legend_location": location, "legend_font": 17},
@@ -627,8 +627,10 @@ def check_plot_presentation(app, detail):
         assert ax.xaxis.label.get_fontweight() == ax.yaxis.label.get_fontweight() == "bold"
         assert "subtitle" not in defaults and not ax.get_title()
         if kind == "dispersion":
-            stats = next(text.get_text() for text in ax.texts if text.get_text().startswith("RD statistics"))
-            assert r"$\alpha/\beta$" in stats and r"$D_q$" in stats
+            stats = [text.get_text() for text in ax.texts if text.get_gid() != "prescription-label"]
+            assert len(stats) == 1 and stats[0].startswith("RD statistics")
+            assert r"$\alpha/\beta$" in stats[0] and r"$D_q$" in stats[0]
+            assert all(rf"\mathrm{{{model}}}" in stats[0] for model in ("RD", "LQ"))
         else:
             # A compact export can show the full beta interval, summary, and a large legend font.
             fig.set_size_inches(3, 2.5)
@@ -644,6 +646,33 @@ def check_plot_presentation(app, detail):
             draw(fig, data, style=dict(style, show_legend=False), **display)
             assert fig.axes[0].get_legend() is None
             assert fig.axes[0].get_ylim()[0] > lower_with_legend
+        fig.set_size_inches(6, 4.5)
+        for position in app.PLOT_POSITIONS:
+            draw(fig, data, style=dict(style, legend_location=position, show_summary=False),
+                 **{**display, "show_summary": False, "show_labels": False})
+            fig.canvas.draw()
+            ax = fig.axes[0]
+            renderer = fig.canvas.get_renderer()
+            legend = ax.get_legend().get_window_extent(renderer)
+            bounds = ax.get_window_extent()
+            assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
+            for markers in ax.collections:
+                points = ax.transData.transform(markers.get_offsets())
+                assert not any(legend.padded(4 * fig.dpi / 72).contains(*point) for point in points), (
+                    kind, position
+                )
+            if kind == "clinical":
+                assert all(0 <= tick <= 100 for tick in ax.get_yticks() if ax.get_ylim()[0] <= tick <= ax.get_ylim()[1])
+        if kind == "dispersion":
+            draw(fig, data, style=dict(style, legend_location="lower center", stats_location="upper left",
+                                       line_style="-.", line_width=1.25, grid_style="--",
+                                       grid_alpha=0.5, curve_color="navy", minimum_size=7), show_labels=False)
+            fig.canvas.draw()
+            ax = fig.axes[0]
+            assert len(ax.texts) == 1 and ax.texts[0].get_ha() == "left" and ax.texts[0].get_va() == "top"
+            assert all(line.get_linestyle() == "-." and line.get_linewidth() == 1.25 for line in ax.lines)
+            assert ax.get_xgridlines()[0].get_linestyle() == "--" and ax.get_xgridlines()[0].get_alpha() == 0.5
+            assert ax.collections[0].get_sizes()[0] == 49
 
 
 def check_dispersion_overlays(app, detail):
@@ -1213,7 +1242,7 @@ def check_gui(app, db_path, result):
                 assert [
                     menubar.entrycget(i, "label") for i in range(menubar.index("end") + 1)
                     if menubar.type(i) == "cascade"
-                ] == ["File", "Prescriptions", "Analysis", "View", "Help"]
+                ] == ["File", "Edit", "Prescriptions", "Analysis", "View", "Help"]
                 assert button("Analysis…").instate(["disabled"])
                 assert menu_state("Analysis…") == "disabled"
                 assert optimize.instate(["!disabled"])
@@ -1440,10 +1469,18 @@ def check_gui(app, db_path, result):
 
                 menu, index = menu_item(app.STANDARD_PLOT_ACTION)
                 assert menu.entrycget(index, "state") != "disabled"
+                bar = root.nametowidget(root.cget("menu"))
+                assert bar.index("Edit") == bar.index("File") + 1
+                assert str(menu) == bar.entrycget("Edit", "menu")
                 plot_preferences_path = Path(db_path).with_name("plot_settings.json")
                 previous_bytes = plot_preferences_path.read_bytes()
                 menu.invoke(index)
-                button("Apply to all plots", dialog("Standardize plots")).invoke()
+                standardize = dialog("Standardize plots")
+                assert not any(w.cget("text") in ("Title", "Horizontal axis label", "Vertical axis label")
+                               for w in children(standardize) if isinstance(w, ttk.Label))
+                assert any(w.cget("text") == "Show title" for w in children(standardize)
+                           if isinstance(w, ttk.Label))
+                button("Apply to all plots", standardize).invoke()
                 assert plot_preferences_path.read_bytes() == previous_bytes
 
                 button("Export prescriptions set…").invoke()
@@ -1460,7 +1497,9 @@ def check_gui(app, db_path, result):
                 button("Save plot…").invoke()
                 profile_dialog = dialog("Save plot — Optimization profile")
                 profile_tabs = next(w for w in children(profile_dialog) if isinstance(w, ttk.Notebook))
-                assert profile_tabs.tab(profile_tabs.tabs()[0], "text") == "Type & resolution"
+                assert [profile_tabs.tab(page, "text") for page in profile_tabs.tabs()] == [
+                    *app.PLOT_OUTPUT_GROUPS, "Plot-specific",
+                ]
                 button("Cancel", profile_dialog).invoke()
                 root.setvar(ab_entry.cget("textvariable"), "2")
                 assert button("Analysis…").instate(["disabled"])
@@ -1651,17 +1690,20 @@ def check_gui(app, db_path, result):
                 output_field(standardize, "Font family").set("DejaVu Serif")
                 output_field(standardize, "Title font (pt)").insert(0, "14")
                 output_field(standardize, "Show grid").set("No")
+                output_field(standardize, "Legend position").set("center right")
                 button("Apply to all plots", standardize).invoke()
                 preferences = app._plot_preferences(plot_preferences_path)
                 for kind in app.PLOT_NAMES:
                     assert preferences[kind] == {
                         **previous.get(kind, {}), "font_family": "DejaVu Serif",
-                        "title_font": 14.0, "show_grid": False,
+                        "title_font": 14.0, "show_grid": False, "legend_location": "center right",
                     }
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — EQD2 dispersion")
                 assert output_field(output, "Font family").get() == "DejaVu Serif"
                 assert float(output_field(output, "Title font (pt)").get()) == 14
+                assert output_field(output, "Legend position").get() == "center right"
+                assert tuple(output_field(output, "Stats location").cget("values")) == app.PLOT_POSITIONS
                 button("Cancel", output).invoke()
 
                 analysis_tabs.select(clinical_tab)

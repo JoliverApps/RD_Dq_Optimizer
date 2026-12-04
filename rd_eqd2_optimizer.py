@@ -696,8 +696,9 @@ DEFAULT_PLOT_TITLES = {
 
 PLOT_FONTS = ("DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif", "monospace")
 PLOT_LINE_STYLES = ("-", "--", ":", "-.")
-PLOT_LEGEND_LOCATIONS = (
-    "best", "upper right", "upper left", "lower right", "lower left", "upper center", "lower center",
+PLOT_POSITIONS = (
+    "best", "upper center", "lower center", "center left", "center right",
+    "upper left", "upper right", "lower left", "lower right",
 )
 
 # These are presentation settings only: no influence on RD or optimization.
@@ -787,6 +788,8 @@ def normalized_plot_settings(values=None):
         ("bounds_alpha", 0, 0.8),
         ("grid_alpha", 0, 1),
     ):
+        if key == "line_width" and cfg[key] == "":
+            continue
         try:
             num = float(cfg[key])
         except (TypeError, ValueError) as exc:
@@ -796,9 +799,9 @@ def normalized_plot_settings(values=None):
         cfg[key] = num
     if cfg["grid_style"] not in PLOT_LINE_STYLES:
         raise ValueError("Invalid grid line style.")
-    if cfg["line_style"] not in PLOT_LINE_STYLES:
-        raise ValueError("Invalid optimization-curve line style.")
-    if cfg["legend_location"] not in PLOT_LEGEND_LOCATIONS:
+    if cfg["line_style"] not in ("Default", *PLOT_LINE_STYLES):
+        raise ValueError("Invalid data line style.")
+    if cfg["legend_location"] not in PLOT_POSITIONS:
         raise ValueError("Invalid legend location.")
     for key in ("curve_color", "bounds_color"):
         cfg[key] = str(cfg[key]).strip()
@@ -1519,8 +1522,9 @@ def draw_range_plot(ax, result):
                 r["q"],
                 values,
                 label=label,
-                linewidth=settings["line_width"],
-                linestyle=settings["line_style"],
+                linewidth=settings["line_width"] or DEFAULT_PLOT_SETTINGS["line_width"],
+                linestyle=(DEFAULT_PLOT_SETTINGS["line_style"] if settings["line_style"] == "Default"
+                           else settings["line_style"]),
                 visible=settings["show_curves"],
                 **color_arg,
             )
@@ -2738,9 +2742,7 @@ def _place_profile_legend(ax, handles, summary_fonts, minima, settings):
     if not any(box.overlaps(marker) for marker in markers):
         return
 
-    locations = ("upper right", "upper left", "lower left", "lower right",
-                 "upper center", "lower center", "center left", "center right", "center")
-    for location in locations:
+    for location in (*PLOT_POSITIONS[1:], "center"):
         if location != preferred:
             legend = make_legend(location, scale)
             box = legend.get_window_extent(renderer)
@@ -2859,7 +2861,8 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     lq = np.array([p["LQ_EQD2_Gy"] for p in rows])
     show_lq = show_lq and a["models"]["LQ"]["mean"] is not None
     stats = a["models"]["RD"]
-    blue = "#1f77b4"
+    blue = (style or {}).get("curve_color") or "#1f77b4"
+    marker_size = (style or {}).get("minimum_size")
     orange = "#d95f02"
     y_ranges = [rd]
     if show_sd_band:
@@ -2883,9 +2886,8 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         trend = stats["intercept"] + stats["slope"] * line
         ax.plot(line, trend, "k:", lw=1.8, label="RD linear trend")
         y_ranges.append(trend)
-    ax.scatter(
-        d, rd, s=60, c=blue, edgecolors="black", linewidths=0.7, label="RD schedule EQD2", zorder=4
-    )
+    ax.scatter(d, rd, s=marker_size**2 if marker_size is not None else 60, c=blue,
+               edgecolors="black", linewidths=0.7, label="RD schedule EQD2", zorder=4)
     if show_lq:
         y_ranges.append(lq)
         ls = a["models"]["LQ"]
@@ -2906,7 +2908,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         ax.scatter(
             d,
             lq,
-            s=81,
+            s=(marker_size * 9 / math.sqrt(60))**2 if marker_size is not None else 81,
             facecolors="none",
             edgecolors=orange,
             marker="s",
@@ -2952,31 +2954,17 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     ]
     if show_ci:
         lines.append(f"95% CI:\n{stats['CI95_lower']:.2f}–{stats['CI95_upper']:.2f} Gy")
-    show_trend_equations = show_summary if show_trend_equations is None else show_trend_equations
-    equations = []
     for model, enabled in (("RD", show_rd_trend), ("LQ", show_lq and show_lq_trend)):
-        if not (show_trend_equations and enabled):
+        if not (show_summary and enabled) or show_trend_equations is False:
             continue
         s = a["models"][model]
         if s["slope"] is None:
-            equations.append(f"{model}: trend undefined (identical fraction doses)")
+            lines.append(f"{model} trend undefined\n(identical fraction doses)")
         else:
             sign = "+" if s["slope"] >= 0 else "-"
-            equations.append(
+            lines.append(
                 rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}} = {s['intercept']:.4f} {sign} {abs(s['slope']):.4f}\,d$"
             )
-    if show_summary:
-        ax.text(
-            0.025, 0.98, "\n".join(lines), transform=ax.transAxes, va="top", ha="left",
-            fontsize=10, linespacing=1.2, color="black",
-            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 2.0},
-        )
-    if equations:
-        ax.text(
-            0.65, 0.98, "\n".join(equations), transform=ax.transAxes, ha="center", va="top",
-            fontsize=10, linespacing=1.4, color="black",
-            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 4.0},
-        )
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles, strict=True))
     order = [
@@ -2998,31 +2986,57 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     if style is None or style["show_legend"]:
         extent = _plot_y_extent(y_ranges)
         legend = _place_plot_legend(
-            ax, extent, 10 if style is None else style["legend_font"],
+            ax, ((d.min(), d.max()), extent), 10 if style is None else style["legend_font"],
+            (style or {}).get("legend_location", "lower center"),
             handles=[by_label[label] for label in order if label in by_label],
         )
         if extent[0] >= 0 and (style is None or style["y_min"] == ""):
             _hide_negative_ticks(ax)
-    _place_dispersion_annotations(ax, legend, float(rd.min()), upper)
-    if show_labels:
-        points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue) for p, x, y in zip(rows, d, rd, strict=True)]
+    if show_summary or show_labels:
+        points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue)
+                  for p, x, y in zip(rows, d, rd, strict=True)]
         if show_lq:
             points += [(f"{p['D_Gy']:g}/{p['n']}", x, y, orange)
                        for p, x, y in zip(rows, d, lq, strict=True)]
-        _label_plot_points(ax, points)
+        if show_summary:
+            _place_dispersion_stats(ax, "\n".join(lines), [(x, y) for _, x, y, _ in points], legend, style)
+        if show_labels:
+            _label_plot_points(ax, points)
     return ax
 
 
-def _place_dispersion_annotations(ax, legend, rd_min, upper):
-    if rd_min < 0.5 * upper:
-        return
+def _place_dispersion_stats(ax, content, observations, legend, style):
+    from matplotlib.transforms import Bbox
+
+    style = style or {}
     renderer = _figure_renderer(ax.figure)
+    bounds = ax.get_window_extent(renderer)
+    marker_pad = renderer.points_to_pixels(style.get("minimum_size", 8) / 2 + 4)
+    markers = [Bbox.from_bounds(x - marker_pad, y - marker_pad, 2 * marker_pad, 2 * marker_pad)
+               for x, y in ax.transData.transform(observations)]
     legend_box = legend.get_window_extent(renderer).padded(renderer.points_to_pixels(4)) if legend else None
-    for text in ax.texts:
-        x, _ = text.get_position()
-        text.set_y(0.46 if x < 0.5 else 0.42)
-        if legend_box is not None and text.get_window_extent(renderer).overlaps(legend_box):
-            text.set_y(0.98)
+    text = ax.text(0, 0, content, transform=ax.transAxes, fontsize=style.get("summary_font", 10),
+                   linespacing=1.2, zorder=6,
+                   bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 2.0})
+    size = text.get_window_extent(renderer)
+    text.set_fontsize(text.get_fontsize() * min(1, 0.88 * bounds.width / size.width,
+                                             0.88 * bounds.height / size.height))
+    preferred = style.get("stats_location", "best")
+    locations = dict.fromkeys((preferred, "upper left", "lower left", *PLOT_POSITIONS[1:]))
+
+    def place(location):
+        vertical, horizontal = location.split()
+        va = {"upper": "top", "center": "center", "lower": "bottom"}[vertical]
+        text.set(position=({"left": 0.025, "center": 0.5, "right": 0.975}[horizontal],
+                           {"bottom": 0.025, "center": 0.5, "top": 0.975}[va]), ha=horizontal, va=va)
+
+    def collisions(location):
+        place(location)
+        box = text.get_window_extent(renderer).padded(renderer.points_to_pixels(2))
+        return (legend_box is not None and box.overlaps(legend_box),
+                location != preferred, sum(box.overlaps(marker) for marker in markers))
+
+    place(min((location for location in locations if location != "best"), key=collisions))
 
 
 def _plot_y_extent(ranges):
@@ -3037,25 +3051,41 @@ def _hide_negative_ticks(ax):
         ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
 
 
-def _place_plot_legend(ax, extent, fontsize, *, handles=None):
-    """Reserve an inside strip below the plotted observations."""
+def _place_plot_legend(ax, extent, fontsize, location, *, handles=None):
+    """Reserve space on the selected edge, clear of the plotted observations."""
     from matplotlib.transforms import Bbox, TransformedBbox
 
     renderer = _figure_renderer(ax.figure)
     bounds = ax.get_window_extent(renderer)
-    low, high = ax.get_ylim()
+    limits = (ax.get_xlim(), ax.get_ylim())
+    if location == "best":
+        candidates = ((1, 0, "lower center"), (1, 1, "upper center"),
+                      (0, 0, "center left"), (0, 1, "center right"))
+        location = max(candidates, key=lambda p: (1 if p[1] == 0 else -1)
+                       * (extent[p[0]][p[1]] - limits[p[0]][p[1]])
+                       / (limits[p[0]][1] - limits[p[0]][0]))[2]
+    horizontal = location in ("center left", "center right")
+    at_end = location in ("upper left", "upper center", "upper right", "center right")
+    axis = 0 if horizontal else 1
+    low, high = limits[axis]
+    view = bounds.intervalx if horizontal else bounds.intervaly
+
+    def depth(box):
+        ends = box.intervalx if horizontal else box.intervaly
+        return view[1] - ends[0] if at_end else ends[1] - view[0]
+
     def make_legend(count, scale):
-        return ax.legend(handles=handles, loc="lower center", ncol=count, fontsize=fontsize * scale,
+        return ax.legend(handles=handles, loc=location, ncol=count, fontsize=fontsize * scale,
                          facecolor="white", framealpha=1, edgecolor="#dce4e8")
 
     # Keep the requested font if either layout fits. On small axes, use the layout
     # that can retain the largest font while leaving room for the data.
     layouts = []
-    for count in (2, 1):
+    for count in ((1, 2) if horizontal else (2, 1)):
         legend = make_legend(count, 1)
         box = legend.get_window_extent(renderer)
-        depth = box.y1 - bounds.y0
-        ratio = min(1, 0.94 * bounds.width / box.width, 0.48 * bounds.height / depth)
+        ratio = min(1, 0.94 * bounds.width / box.width, 0.94 * bounds.height / box.height,
+                    0.48 * (view[1] - view[0]) / depth(box))
         if ratio == 1:
             break
         layouts.append((ratio, count))
@@ -3064,16 +3094,24 @@ def _place_plot_legend(ax, extent, fontsize, *, handles=None):
         legend = make_legend(count, ratio)
         box = legend.get_window_extent(renderer)
 
-    depth = box.y1 - bounds.y0
-    gap = min(renderer.points_to_pixels(10), 0.12 * bounds.height)
-    fraction = min(0.8, (depth + gap) / bounds.height)
-    edge = float(np.clip(extent[0], low, high))
-    ax.set_ylim(min(low, high - (high - edge) / (1 - fraction)), high)
+    length = view[1] - view[0]
+    gap = min(renderer.points_to_pixels(10), 0.12 * length)
+    fraction = min(0.8, (depth(box) + gap) / length)
+    data_edge = extent[axis][int(at_end)]
+    edge = float(np.clip(data_edge, low, high))
+    set_limits = ax.set_xlim if horizontal else ax.set_ylim
+    if at_end:
+        set_limits(low, max(high, low + (edge - low) / (1 - fraction)))
+    else:
+        set_limits(min(low, high - (high - edge) / (1 - fraction)), high)
 
-    if extent[0] < low:
-        # Keep clipped data out of the reserved strip when the user zooms the axis.
-        clip_bottom = (depth + gap / 2) / bounds.height
-        clip_box = TransformedBbox(Bbox.from_extents(0, clip_bottom, 1, 1), ax.transAxes)
+    clipped = data_edge > high if at_end else data_edge < low
+    if clipped:
+        # Keep zoomed-out data from reappearing in the legend strip.
+        clip_edge = (depth(box) + gap / 2) / length
+        start, end = (0, 1 - clip_edge) if at_end else (clip_edge, 1)
+        region = (start, 0, end, 1) if horizontal else (0, start, 1, end)
+        clip_box = TransformedBbox(Bbox.from_extents(*region), ax.transAxes)
         for artist in (*ax.lines, *ax.collections, *ax.patches):
             artist.set_clip_on(True)
             artist.set_clip_box(clip_box)
@@ -3101,6 +3139,7 @@ def draw_clinical_plot(
     ax = fig.add_axes([0.14, bottom, 0.53 if show_summary else 0.81, top - bottom])
     eqd2, control = clinical["points"].T
     low, high = clinical["minimum"], clinical["maximum"]
+    x_extent = (low[0], high[0])
     dose_grid = np.linspace(low[0], high[0], 160)
     y_ranges = [control]
     cluster = clinical["cluster"]
@@ -3110,7 +3149,9 @@ def draw_clinical_plot(
             Rectangle(cluster["minimum"], *span, facecolor="#cfe8e1",
                       edgecolor="#397c70", linewidth=1.2, label="Prescription cluster", zorder=1)
         )
-    ax.scatter(eqd2, control, marker="o", s=44, color="#16384b", edgecolor="white", linewidth=0.7,
+    color = (style or {}).get("curve_color") or "#16384b"
+    marker_size = (style or {}).get("minimum_size", math.sqrt(44))
+    ax.scatter(eqd2, control, marker="o", s=marker_size**2, color=color, edgecolor="white", linewidth=0.7,
                label="Observed local control", zorder=5, clip_on=False)
     if show_mean:
         ax.axhline(clinical["mean"][1], color="#6b7785", linestyle=":", label="Observed mean")
@@ -3123,6 +3164,7 @@ def draw_clinical_plot(
         y_ranges.append(values)
     if (show_beta or show_interval) and clinical["beta"]:
         beta_grid = dose_grid if low[0] < high[0] else low[0] + np.array([-0.8, 0.8])
+        x_extent = (beta_grid.min(), beta_grid.max())
         mean, lower, upper = _beta_control_prediction(clinical["beta"], beta_grid)
         if show_beta:
             ax.plot(beta_grid, mean, color="#a34819", linewidth=1.8, label="Beta distribution mean")
@@ -3150,14 +3192,14 @@ def draw_clinical_plot(
                  fontsize=8.5, va="top", linespacing=1.05)
     _apply_analysis_plot_style(fig, ax, style)
     if style is None or style["show_legend"]:
-        _place_plot_legend(ax, extent, 8.5 if style is None else style["legend_font"])
+        _place_plot_legend(ax, (x_extent, extent), 8.5 if style is None else style["legend_font"],
+                           (style or {}).get("legend_location", "lower center"))
     y_min, y_max = ax.get_ylim()
-    if y_min < 0 <= y_max:
-        # The legend can require space below 0%, but control ticks stay physical.
-        ticks = MaxNLocator(nbins=7).tick_values(0, y_max)
-        ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
+    if (y_min < 0 or y_max > 100) and max(0, y_min) < min(100, y_max):
+        ticks = MaxNLocator(nbins=7).tick_values(max(0, y_min), min(100, y_max))
+        ax.yaxis.set_major_locator(FixedLocator(ticks[(ticks >= 0) & (ticks <= 100)]))
     if show_labels:
-        _label_plot_points(ax, [(f"{row['D_Gy']:g}/{row['n']}", x, y, "#16384b")
+        _label_plot_points(ax, [(f"{row['D_Gy']:g}/{row['n']}", x, y, color)
                                   for row, x, y in zip(clinical["observations"], eqd2, control, strict=True)])
 
 
@@ -3178,7 +3220,14 @@ def _apply_analysis_plot_style(fig, axis, style):
         if low >= high:
             raise ValueError("Vertical minimum must be smaller than vertical maximum.")
         axis.set_ylim(low, high)
-    if not style["show_grid"]:
+    for line in axis.lines:
+        if style["line_style"] != "Default":
+            line.set_linestyle(style["line_style"])
+        if style["line_width"] != "":
+            line.set_linewidth(style["line_width"])
+    if style["show_grid"]:
+        axis.grid(True, linestyle=style["grid_style"], alpha=style["grid_alpha"])
+    else:
         axis.grid(False)
     for summary in (*axis.texts, *fig.texts[1:]):
         if summary.get_fontweight() != "bold":
@@ -3251,6 +3300,16 @@ def add_manual_menu(menubar):
     help_menu.add_command(label="Manual", command=open_manual)
 
 
+def add_plot_edit_menu(parent, menubar, settings_path):
+    import tkinter as tk
+
+    if settings_path is not None:
+        edit_menu = tk.Menu(menubar, tearoff=False)
+        menubar.add_cascade(label="Edit", menu=edit_menu)
+        edit_menu.add_command(label=STANDARD_PLOT_ACTION,
+                              command=lambda: standardize_plots_dialog(parent, settings_path))
+
+
 def plot_output_defaults(kind, data=None, display=None):
     display = display or {}
     if kind == "profile":
@@ -3263,6 +3322,10 @@ def plot_output_defaults(kind, data=None, display=None):
             "width_in": width, "height_in": height, "font_family": "DejaVu Sans",
             "show_title": True, "show_legend": True, "show_grid": True, "tight_crop": True,
             "show_labels": display.get("show_labels", True), "y_min": "", "y_max": "",
+            "legend_location": "lower center", "grid_style": ":", "line_style": "Default",
+            "line_width": "", "curve_color": "#1f77b4" if kind == "dispersion" else "#16384b",
+            "grid_alpha": 0.25 if kind == "dispersion" else 1.0,
+            "minimum_size": 7.75 if kind == "dispersion" else 6.63,
         }
         if kind == "dispersion":
             show_lq = display.get("show_lq", True)
@@ -3273,6 +3336,7 @@ def plot_output_defaults(kind, data=None, display=None):
                 x_label=r"Dose per fraction, $d$ [Gy]", y_label="EQD2 [Gy]",
                 title_font=18, axis_font=13, tick_font=10, legend_font=10, summary_font=10,
                 show_lq=show_lq, show_ci=display.get("show_ci", True), show_summary=True,
+                stats_location="best",
             )
             style.update(dict.fromkeys(DISPERSION_OVERLAYS, True))
         else:
@@ -3333,6 +3397,8 @@ def _plot_output_style(values, defaults):
     if validated["format"] not in IMAGE_FORMATS:
         raise ValueError("Select an image format.")
     validated["ppi"] = _validated_ppi(values["ppi"])
+    if "stats_location" in defaults and validated["stats_location"] not in PLOT_POSITIONS:
+        raise ValueError("Invalid statistics location.")
     return {key: validated[key] for key in defaults}
 
 
@@ -3348,30 +3414,35 @@ PLOT_OUTPUT_GROUPS = {
                    ("legend_font", "Legend font (pt)"), ("summary_font", "Statistics font (pt)"),
                    ("bold_title", "Bold title"), ("bold_axis_labels", "Bold axis labels")],
     "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
-                   ("show_summary", "Show statistics"), ("show_labels", "Label prescriptions"),
-                   ("show_lq", "Show LQ"), ("show_ci", "Show 95% CI of the mean"),
-                   *DISPERSION_OVERLAYS.items(), *CLINICAL_OVERLAYS.items(),
-                   ("show_beta", "Show beta distribution mean"),
-                   ("show_interval", "Show central 95% beta distribution interval"),
-                   ("show_curves", "Show objective curves"), ("show_bounds", "Show profile bounds"),
-                   ("show_minimum", "Show minimum markers"),
-                   ("curve_color", "First curve color"), ("bounds_color", "Bounds color (optional)"),
-                   ("line_style", "Curve line style"), ("line_width", "Curve width (pt)"),
-                   ("minimum_size", "Minimum marker size"), ("bounds_width", "Bounds line width"),
-                   ("bounds_alpha", "Bounds shading opacity"), ("grid_alpha", "Grid opacity"),
-                   ("grid_style", "Grid line style"), ("legend_location", "Legend position")],
+                   ("show_summary", "Show statistics"), ("legend_location", "Legend position"),
+                   ("curve_color", "Primary series color"), ("minimum_size", "Marker size (pt)"),
+                   ("line_style", "Data line style"), ("line_width", "Data line width (pt, optional)"),
+                   ("grid_style", "Grid line style"), ("grid_alpha", "Grid opacity")],
+}
+PLOT_SPECIFIC_FIELDS = {
+    "profile": [("show_curves", "Show objective curves"), ("show_bounds", "Show profile bounds"),
+                ("show_minimum", "Show minimum markers"), ("bounds_color", "Bounds color (optional)"),
+                ("bounds_width", "Bounds line width"), ("bounds_alpha", "Bounds shading opacity")],
+    "dispersion": [("show_labels", "Label prescriptions"), ("show_lq", "Show LQ"),
+                   ("show_ci", "Show 95% CI of the mean"), ("stats_location", "Stats location"),
+                   *DISPERSION_OVERLAYS.items()],
+    "clinical": [("show_labels", "Label prescriptions"), *CLINICAL_OVERLAYS.items(),
+                 ("show_beta", "Show beta distribution mean"),
+                 ("show_interval", "Show central 95% beta distribution interval")],
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
-    "line_style": PLOT_LINE_STYLES, "grid_style": PLOT_LINE_STYLES,
-    "legend_location": PLOT_LEGEND_LOCATIONS,
+    "line_style": ("Default", *PLOT_LINE_STYLES), "grid_style": PLOT_LINE_STYLES,
+    "legend_location": PLOT_POSITIONS, "stats_location": PLOT_POSITIONS,
 }
 STANDARD_PLOT_ACTION = "Standardize plots…"
 
 
 def _common_plot_settings():
-    defaults = [plot_output_defaults(kind) for kind in PLOT_NAMES]
-    return {key: value for key, value in defaults[0].items() if all(key in d for d in defaults[1:])}
+    defaults = plot_output_defaults("profile")
+    labels = {"title", "x_label", "y_label"}
+    return {key: defaults[key] for fields in PLOT_OUTPUT_GROUPS.values()
+            for key, _ in fields if key not in labels}
 
 
 def _standardize_plot_preferences(path, fields):
@@ -3392,11 +3463,14 @@ def _standardize_plot_preferences(path, fields):
     _write_plot_preferences(path, preferences)
 
 
-def _plot_settings_tabs(notebook, variables, *, batch_flags=(), printing=False):
+def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), printing=False):
     import tkinter as tk
     from tkinter import ttk
 
-    for group, fields in PLOT_OUTPUT_GROUPS.items():
+    groups = PLOT_OUTPUT_GROUPS if kind is None else {
+        **PLOT_OUTPUT_GROUPS, "Plot-specific": PLOT_SPECIFIC_FIELDS[kind],
+    }
+    for group, fields in groups.items():
         page = ttk.Frame(notebook, padding=10)
         notebook.add(page, text=group)
         panel, body, viewport = _vertical_scroll_panel(page)
@@ -3513,7 +3587,7 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
         for key, value in initial.items()
     }
 
-    _plot_settings_tabs(notebook, settings_vars, printing=printing)
+    _plot_settings_tabs(notebook, settings_vars, kind=kind, printing=printing)
     keep_saved_fields = True
 
     def restore_defaults():
@@ -4642,6 +4716,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         window.configure(menu=analysis_menubar)
         analysis_file = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="File", menu=analysis_file)
+        add_plot_edit_menu(window, analysis_menubar, settings_path)
         analysis_file.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_selected_plot)
         analysis_file.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_selected_plot)
         analysis_file.add_command(label="Export results…", command=export_tables_dialog)
@@ -4657,10 +4732,6 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         for page in tabs.tabs():
             view_menu.add_command(label=tabs.tab(page, "text"), command=lambda page=page: tabs.select(page))
         add_plot_view_options(view_menu)
-        if settings_path is not None:
-            view_menu.add_separator()
-            view_menu.add_command(label=STANDARD_PLOT_ACTION,
-                                  command=lambda: standardize_plots_dialog(window, settings_path))
         add_manual_menu(analysis_menubar)
         tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
         window.bind("<Control-s>", lambda event: save_selected_plot())
@@ -5664,6 +5735,7 @@ def launch_gui(db_path=None):
     root.configure(menu=menubar)
     file_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="File", menu=file_menu)
+    add_plot_edit_menu(root, menubar, plot_settings_path)
 
     def output_current_plot(printing=False):
         result = result_holder["result"]
@@ -5745,9 +5817,6 @@ def launch_gui(db_path=None):
     for label in ("Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness"):
         view_menu.add_command(label=label, command=lambda label=label: select_result_tab(label))
     add_plot_view_options(view_menu)
-    view_menu.add_separator()
-    view_menu.add_command(label=STANDARD_PLOT_ACTION,
-                          command=lambda: standardize_plots_dialog(root, plot_settings_path))
     help_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Help", menu=help_menu)
     help_menu.add_command(label="Manual", command=open_manual)
