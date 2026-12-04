@@ -34,9 +34,9 @@ python rd_eqd2_optimizer.py
 ## Run an optimization
 
 1. Check a set in the **Prescription sets** sidebar. First launch selects **Prostate — 10 prescriptions**, with α/β = 1.5 Gy. Use **New set**, **Edit set**, or **Import…** to work with your own prescriptions.
-2. In **Prescriptions**, open the tab for the set and check **Optimize** for at least two rows. Use **Optimize all prescriptions** above the list to check or clear all rows in that set. The set checkboxes in the sidebar control which sets are fitted.
+2. In **Prescriptions**, open the tab for the set and check **Include** for at least two rows. Use **Include all prescriptions** above the list to check or clear all rows in that set. The set checkboxes in the sidebar control which sets are fitted.
 3. Enter a positive **α/β (Gy)** for each selected set. **Save α/β** stores the value for later sessions.
-4. In **Optimization settings**, enter the q interval and step, choose the minimization criterion, and set the near-optimal tolerance.
+4. In **Optimization settings**, enter the search start, end, and step, choose the objective function, and set the profile tolerance.
 5. Click **Run optimization**. The app fits each checked set independently and opens **Results**.
 
 With all ten built-in prostate prescriptions and the default settings, the app gives Dq = 3.4833 Gy, mean RD EQD2 = 75.59 Gy, sample SD = 2.96 Gy, RSD = 3.92%, and η = 0.086% at the displayed precision.
@@ -47,9 +47,9 @@ Calculations display progress in a separate window. Use **Cancel** or **Esc** to
 
 ## Manage prescription sets
 
-Use **New set** or **Edit set** to open the editor. Enter a set name, a positive α/β, and at least two prescriptions. Each row needs a unique name within the set, a positive total dose in Gy, and a positive integer fraction count. Use **+ Add prescription** and **Remove** to change the rows. Enter an observed **Local tumor control (%)** from 0 to 100 where available. Leave the cell blank when the outcome is unknown. Click **Save prescriptions set** to store the edits.
+Use **New set** or **Edit set** to open the editor. Enter a set name, a positive α/β, and at least two prescriptions. Each row needs a unique name within the set, a positive total dose in Gy, and a positive integer fraction count. Use **+ Add prescription** and **Remove** to change the rows. Enter an observed **Local tumor control (%)** from 0 to 100 where available. Leave the cell blank when the outcome is unknown. Click **Save prescription set** to store the edits.
 
-To remove a saved set, select its tab and choose **Prescriptions → Delete prescriptions set**.
+To remove a saved set, select its tab and choose **Prescriptions → Delete prescription set**.
 
 The first prescription with 2 Gy per fraction supplies the automatic reference line in **EQD2 dispersion**. Use the **Reference** radio button on a row to choose a different prescription. The line shows that prescription's RD EQD2 at the fitted Dq, even when the row is unchecked for optimization. All EQD2 calculations use 2 Gy as the reference fraction size.
 
@@ -71,17 +71,17 @@ Each UTF-8 file holds one set with at least two prescriptions. If you repeat the
 
 ## Optimization settings
 
-The search evaluates candidate q values and reports the minimizing value as Dq. The default search runs from 0.01 to 50 Gy in 0.001 Gy steps. The grid includes both endpoints and includes zero when it lies in the interval. The app refines interior minima between neighboring grid points. If the grid exceeds the point limit, increase the step or narrow the interval.
+The search evaluates candidate q values and reports the minimizing value as Dq. The default search runs from 0 to 50 Gy in 0.001 Gy steps. The grid includes both endpoints and includes zero when it lies in the interval. The app refines interior minima between neighboring grid points. If the grid exceeds the point limit, increase the step or narrow the interval.
 
 Positive q uses the entered α/β and describes a standard shoulder. Negative q uses the negative of the entered α/β and describes an inverted shoulder. At q = 0, the RD response is linear and BED and EQD2 both equal the total physical dose.
 
-| Minimization criterion | Quantity minimized |
+| Objective function | Quantity minimized |
 | --- | --- |
 | Sum of squared deviations (SSE) | Sum of squared EQD2 deviations from the set mean |
 | Standard deviation (SD) | Sample standard deviation of the EQD2 values |
 | Range | Highest minus lowest EQD2 |
 
-**Near-optimal bounds (%)** specifies how far the reported profile measure may rise above its minimum, within the interval connected to the selected fit. The app uses sample SD for the SSE and SD criteria and EQD2 range for the range criterion. The default tolerance is 5%.
+**Profile tolerance (%)** specifies how far the reported profile measure may rise above its minimum, within the interval connected to the selected fit. The app uses sample SD for the SSE and SD criteria and EQD2 range for the range criterion. The default tolerance is 5%.
 
 ## Read the results
 
@@ -108,11 +108,11 @@ The summary reports the RD and LQ EQD2 spans in Gy and the LQ-to-RD span ratio f
 
 The prostate set has six recorded local-control outcomes. Their mean RD EQD2 is 75.79 Gy, mean local control is 96.28%, and the linear fit has R² = 0.013. Their EQD2 spans are 7.60 Gy for RD and 49.85 Gy for LQ. The shaded group contains 79.2 Gy in 44 fractions, 70 Gy in 28 fractions, 40 Gy in five fractions, and 38 Gy in four fractions. Its EQD2 spans are 2.08 Gy for RD and 44.75 Gy for LQ, with local control from 96.0% to 99.4%.
 
-**Beta distribution mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% beta distribution interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. The analysis also reports the fit status. [Beta distribution model](MATHEMATICS.md#beta-regression)
+**Fitted beta mean** displays a fitted conditional mean when the data support a stable fit. A dose-dependent fit needs at least four observations with variation in both EQD2 and local control. At constant EQD2, an intercept-only fit needs at least three varying outcomes. **95% fitted beta interval** displays the fitted 2.5th and 97.5th percentiles of local control at each EQD2. The analysis also reports the fit status. [Beta distribution model](MATHEMATICS.md#beta-regression)
 
 ### Robustness
 
-In **Robustness**, enter one or more comma-separated positive α/β values in Gy and click **Run robustness**. The sensitivity table shows how recalibration at each input affects Dq and the EQD2 distribution.
+In **Robustness**, enter one or more comma-separated positive α/β values in Gy and click **Run robustness analysis**. The sensitivity table shows how recalibration at each input affects Dq and the EQD2 distribution.
 
 For sets with at least three checked prescriptions, **Leave-one-out** refits Dq after omitting each prescription in turn, then evaluates the omitted prescription's EQD2 at that fit. The view reports how far each held-out EQD2 falls from the remaining prescriptions' mean and gives the root mean square of those deviations. When dose per fraction varies, the view also reports the Dq that makes the EQD2 trend as close to horizontal as possible within the search interval.
 
@@ -120,19 +120,23 @@ For sets with at least three checked prescriptions, **Leave-one-out** refits Dq 
 
 In either window, display a plot and choose **File → Save plot…** (**Ctrl+S**) or **File → Print plot…** (**Ctrl+P**). To work with the clinical figure, select **Clinical evaluation → Plot**. Both commands are disabled when the current view contains no plot.
 
-Every plot uses **Type & resolution**, **Titles & axes**, **Typography**, and **Appearance** for shared settings. The **Plot-specific** tab holds the controls for the active figure. Choose **Preview…** to inspect the figure, then **Save plot…** to choose a filename. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
+Every plot uses **Output**, **Titles & axes**, **Typography**, and **Appearance** for shared settings. The **Plot-specific** tab holds the controls for the active figure. Choose **Preview…** to inspect the figure, then **Save plot…** to choose a filename. Printing opens the operating system’s print dialog after you confirm the plot settings. The Linux print dialog uses GTK 3 and Cairo. The app remembers settings separately for the optimization profile, dispersion plot, and clinical plot. Use **Factory defaults** to restore the original settings for the active plot.
 
-In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot groups α/β, Dq, and the visible trend equations in the RD statistics box. Set its preferred position with **Stats location** on the **Plot-specific** tab.
+The default output is a cropped PDF from a 7 × 5.25 in figure at 600 ppi. The title is shown in bold at 14 pt. Axis labels use regular weight at 13 pt, tick labels use 10 pt, and the legend and statistics use 11 pt. Numeric fields accept numbers and check the allowed range when you apply the settings. File formats, font families, positions, and line styles use dropdowns.
+
+Suggested filenames describe the selected output, for example `RDAndLQEQD2VersusDosePerFraction.pdf` or `ObservedLocalTumorControlVersusRDEQD2.pdf`.
+
+In **Typography**, use **Bold title** and **Bold axis labels** independently for any plot. The optimization profile lists Dq and the curve statistics below each curve’s name in the legend. The dispersion plot groups α/β, Dq, and the visible trend equations in the EQD2 summary box. Set its preferred position with **Statistics position** on the **Plot-specific** tab.
 
 Use **Legend position** in **Appearance** to choose **best**, an edge, or a corner. The dispersion and clinical plots make room for the legend at the chosen edge. The optimization profile keeps its usual axis scale and moves the legend when needed to clear the marked minima. This tab also controls data line style and width, marker size, primary series color, and grid appearance.
 
-Choose **Edit → Standardize plots…** in either window to apply shared export and print settings across all three plots. Every field starts blank. Fill in the settings you want to change, including **Show title** and **Legend position**. Edit the title text, axis labels, and other plot-specific settings in each plot’s **Save plot…** or **Print plot…** dialog.
+Choose **Edit → Standardize plots…** in either window to apply shared export and print settings across all three plots. Every field starts blank. Fill in the settings you want to change, including **Show plot title** and **Legend position**. Edit the title text, axis labels, and other plot-specific settings in each plot’s **Save plot…** or **Print plot…** dialog.
 
 Use **Plot-specific** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
 
-**File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescriptions set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
+**File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescription set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
-Choose **File → Complete report…** or the **Complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 with the mean, linear fit, and shaded cluster where available. Word and PDF embed the figures. LaTeX creates a subfolder containing `results.tex` and its vector PDF figures.
+Choose **File → Export complete report…** or the **Export complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 with the mean, linear fit, and shaded cluster where available. Word and PDF embed the figures. LaTeX creates a subfolder containing `CompleteResultsReport.tex` and its vector PDF figures.
 
 [Online manual](https://joliverapps.github.io/RD_Dq_Optimizer/)
 

@@ -160,7 +160,7 @@ PROSTATE_SET = {
         Prescription("Fuller SBRT", 38.00, 4, 99.0),
     ],
 }
-DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = 0.01, 50.0, 0.001
+DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = 0.0, 50.0, 0.001
 DEFAULT_SETS = {PROSTATE_SET_NAME: PROSTATE_SET}
 # Self-contained, SQLite-backed one-to-many prescription storage.
 DEFAULT_DB_PATH = Path(
@@ -363,7 +363,7 @@ class PrescriptionStore:
                 "SELECT id,name,alpha_beta FROM tumors WHERE id=?", (set_id,)
             ).fetchone()
             if row is None:
-                raise KeyError(f"Prescriptions set {set_id} does not exist.")
+                raise KeyError(f"Prescription set {set_id} does not exist.")
             data = dict(row)
             prescriptions = con.execute(
                 "SELECT name,total_gy,fractions,is_reference,local_control_pct FROM prescriptions "
@@ -399,19 +399,19 @@ class PrescriptionStore:
     ):
         name = str(name).strip()
         if not name:
-            raise ValueError("Prescriptions set name is required.")
+            raise ValueError("Prescription set name is required.")
         if len(name) > 120:
-            raise ValueError("Prescriptions set name must not exceed 120 characters.")
+            raise ValueError("Prescription set name must not exceed 120 characters.")
         ab = validated_alpha_beta(alpha_beta)
         rows = validate_schedules(prescriptions)
         if reference_prescription is not None:
             reference_key = Prescription.from_value(reference_prescription).schedule_key
             reference_prescription = next((p for p in rows if p.schedule_key == reference_key), None)
             if reference_prescription is None:
-                raise ValueError("The reference prescription must belong to this prescriptions set.")
+                raise ValueError("The reference prescription must belong to this prescription set.")
         labels = [p.name.casefold() for p in rows]
         if len(labels) != len(set(labels)):
-            raise ValueError("Each prescription name must be unique within a prescriptions set.")
+            raise ValueError("Each prescription name must be unique within a prescription set.")
         with self._connection() as con:
             try:
                 if set_id is None:
@@ -424,7 +424,7 @@ class PrescriptionStore:
                         "UPDATE tumors SET name=?,alpha_beta=? WHERE id=?", (name, ab, set_id)
                     )
                     if not cur.rowcount:
-                        raise KeyError(f"Prescriptions set {set_id} does not exist.")
+                        raise KeyError(f"Prescription set {set_id} does not exist.")
                     con.execute("DELETE FROM prescriptions WHERE tumor_id=?", (set_id,))
                 con.executemany(
                     "INSERT INTO prescriptions "
@@ -437,7 +437,7 @@ class PrescriptionStore:
                 )
             except sqlite3.IntegrityError as exc:
                 raise ValueError(
-                    "A prescriptions set with this name, or a duplicate prescription, already exists."
+                    "A prescription set with this name, or a duplicate prescription, already exists."
                 ) from exc
         return set_id
 
@@ -452,7 +452,7 @@ class PrescriptionStore:
         with self._connection() as con:
             cur = con.execute("UPDATE tumors SET alpha_beta=? WHERE id=?", (ab, set_id))
             if not cur.rowcount:
-                raise KeyError(f"Prescriptions set {set_id} does not exist.")
+                raise KeyError(f"Prescription set {set_id} does not exist.")
         return ab
 
 
@@ -688,14 +688,17 @@ OPTIMIZATION_METHODS = {
 }
 
 DEFAULT_PLOT_TITLES = {
-    "sse": "RD EQD2 — SSE minimization profile",
-    "sd": "RD EQD2 — SD minimization profile",
-    "range": "RD EQD2 — range minimization profile",
+    "sse": "RD EQD2 minimization profile (sum of squared deviations)",
+    "sd": "RD EQD2 minimization profile (sample standard deviation)",
+    "range": "RD EQD2 minimization profile (range)",
 }
 
 
 PLOT_FONTS = ("DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif", "monospace")
 PLOT_LINE_STYLES = ("-", "--", ":", "-.")
+PLOT_LINE_STYLE_LABELS = {
+    "Default": "Plot default", "-": "Solid", "--": "Dashed", ":": "Dotted", "-.": "Dash-dot",
+}
 PLOT_POSITIONS = (
     "best", "upper center", "lower center", "center left", "center right",
     "upper left", "upper right", "lower left", "lower right",
@@ -708,7 +711,7 @@ DEFAULT_PLOT_SETTINGS = {
     "x_label": "",
     "y_label": "",
     "show_title": True,
-    "bold_title": False,
+    "bold_title": True,
     "bold_axis_labels": False,
     "show_legend": True,
     "show_grid": True,
@@ -716,15 +719,15 @@ DEFAULT_PLOT_SETTINGS = {
     "show_bounds": True,
     "show_minimum": True,
     "show_summary": True,
-    "tight_crop": False,
-    "width_in": 8.0,
-    "height_in": 4.8,
+    "tight_crop": True,
+    "width_in": 7.0,
+    "height_in": 5.25,
     "font_family": "DejaVu Sans",
-    "title_font": 12.0,
-    "axis_font": 10.5,
-    "tick_font": 9.0,
-    "legend_font": 8.5,
-    "summary_font": 8.2,
+    "title_font": 14.0,
+    "axis_font": 13.0,
+    "tick_font": 10.0,
+    "legend_font": 11.0,
+    "summary_font": 11.0,
     "line_width": 2.0,
     "minimum_size": 5.0,
     "bounds_alpha": 0.12,
@@ -740,9 +743,25 @@ DEFAULT_PLOT_SETTINGS = {
 }
 
 PLOT_Y_LABELS = {
-    "sse": r"EQD2 sum of squared deviations (Gy$^2$)",
-    "sd": "EQD2 sample standard deviation (Gy)",
+    "sse": r"Sum of squared deviations (Gy$^2$)",
+    "sd": "Sample standard deviation (Gy)",
     "range": "EQD2 range (Gy)",
+}
+PLOT_Q_LABEL = r"Search parameter $q$ (Gy)"
+DISPERSION_X_LABEL = r"Dose per fraction, $d$ (Gy)"
+DISPERSION_Y_LABEL = "EQD2 (Gy)"
+CLINICAL_TITLE = "Observed local tumor control versus RD EQD2"
+CLINICAL_X_LABEL = "RD EQD2 (Gy)"
+CLINICAL_Y_LABEL = "Local tumor control (%)"
+DEFAULT_PLOT_FORMAT = "PDF"
+DEFAULT_PLOT_PPI = 600
+DEFAULT_PLOT_SIZE = (DEFAULT_PLOT_SETTINGS["width_in"], DEFAULT_PLOT_SETTINGS["height_in"])
+PLOT_NUMBER_LIMITS = {
+    "width_in": (3, 24), "height_in": (2.5, 18),
+    "title_font": (6, 36), "axis_font": (6, 30), "tick_font": (5, 25),
+    "legend_font": (5, 25), "summary_font": (5, 25),
+    "line_width": (0.2, 8), "minimum_size": (1, 18), "bounds_width": (0.2, 5),
+    "bounds_alpha": (0, 0.8), "grid_alpha": (0, 1),
 }
 
 
@@ -774,20 +793,7 @@ def normalized_plot_settings(values=None):
     cfg["font_family"] = str(cfg["font_family"]).strip()
     if cfg["font_family"] not in PLOT_FONTS:
         raise ValueError("Select a valid plot font family.")
-    for key, lo, hi in (
-        ("width_in", 3, 24),
-        ("height_in", 2.5, 18),
-        ("title_font", 6, 36),
-        ("axis_font", 6, 30),
-        ("tick_font", 5, 25),
-        ("legend_font", 5, 25),
-        ("summary_font", 5, 25),
-        ("line_width", 0.2, 8),
-        ("minimum_size", 1, 18),
-        ("bounds_width", 0.2, 5),
-        ("bounds_alpha", 0, 0.8),
-        ("grid_alpha", 0, 1),
-    ):
+    for key, (lo, hi) in PLOT_NUMBER_LIMITS.items():
         if key == "line_width" and cfg[key] == "":
             continue
         try:
@@ -1095,13 +1101,13 @@ def analyze(ab, start, stop, step, schedules, method="sse", bound_pct=5.0, progr
 
 
 def analyze_selected(selections, start, stop, step, method="sse", bound_pct=5.0, progress=None):
-    """Optimize each configured prescriptions set independently at its own α/β.
+    """Optimize each configured prescription set independently at its own α/β.
 
     ``selections`` contain names, alpha_beta values, and selected prescriptions.
     Prescriptions from different sets are never pooled into one dispersion estimate.
     """
     if not selections:
-        raise ValueError("Select at least one prescriptions set to optimize and plot.")
+        raise ValueError("Select at least one prescription set to optimize and plot.")
     result_sets = []
     for index, record in enumerate(selections):
         res = analyze(
@@ -1129,7 +1135,7 @@ def export(result, folder):
     datasets = result["sets"] if multi else [{"name": None, "result": result}]
     if not datasets:
         raise ValueError("No optimization results to export.")
-    with (folder / "grid_results.csv").open("w", newline="", encoding="utf-8-sig") as fp:
+    with (folder / "OptimizationGridResults.csv").open("w", newline="", encoding="utf-8-sig") as fp:
         w = csv.writer(fp)
         if not multi or len(datasets) == 1:
             r = datasets[0]["result"]
@@ -1182,7 +1188,7 @@ def export(result, folder):
                     values += [means[i], sd[i], sample_sd[i], sse[i], spread[i]]
                     values += list(eqd2[i])
                 w.writerow([value if np.isfinite(value) else None for value in values])
-    with (folder / "optimal_schedules.csv").open("w", newline="", encoding="utf-8-sig") as fp:
+    with (folder / "OptimizedPrescriptionEQD2.csv").open("w", newline="", encoding="utf-8-sig") as fp:
         w = csv.writer(fp)
         if multi and len(datasets) > 1:
             w.writerow(
@@ -1211,8 +1217,7 @@ def export(result, folder):
                 if multi and len(datasets) > 1:
                     values = [dataset["name"], r["signed_ab"], r["method"], r["q"][i]] + values
                 w.writerow(values)
-    # Export the optimization profile at 160 ppi.
-    export_image(result, folder / "range.png", ppi=160)
+    export_image(result, folder / _plot_filename("profile", result, IMAGE_FORMATS[DEFAULT_PLOT_FORMAT]))
 
 
 IMAGE_FORMATS = {"PDF": ".pdf", "JPG": ".jpg", "PNG": ".png", "EPS": ".eps", "SVG": ".svg"}
@@ -1223,13 +1228,13 @@ def _validated_ppi(value):
     try:
         ppi = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError("PPI must be an integer between 1 and 1200.") from exc
+        raise ValueError("Raster resolution must be an integer between 1 and 1200 ppi.") from exc
     if not math.isfinite(ppi) or not ppi.is_integer() or not 1 <= ppi <= 1200:
-        raise ValueError("PPI must be an integer between 1 and 1200.")
+        raise ValueError("Raster resolution must be an integer between 1 and 1200 ppi.")
     return int(ppi)
 
 
-def export_image(result, filename, ppi=300):
+def export_image(result, filename, ppi=DEFAULT_PLOT_PPI):
     """Save the current optimization plot in PDF, JPEG, PNG, EPS, or SVG format.
 
     PDF, EPS and SVG preserve vector linework and lettering. PPI controls
@@ -1297,7 +1302,7 @@ def export_image(result, filename, ppi=300):
 
 
 def read_prescriptions_set_csv(path):
-    """Read one prescriptions set without changing the database.
+    """Read one prescription set without changing the database.
 
     Required columns: name,total_gy,fractions (also accepts prescription,D,n).
     Optional prescriptions_set and alpha_beta columns describe one consistent set.
@@ -1427,18 +1432,18 @@ def read_prescriptions_set_csv(path):
         raise ValueError(f"Cannot read CSV. Use UTF-8 text with a header row: {exc}") from exc
     schedules = validate_schedules(schedules)
     if len({p.name.casefold() for p in schedules}) != len(schedules):
-        raise ValueError("CSV prescription names must be unique within the prescriptions set.")
+        raise ValueError("CSV prescription names must be unique within the prescription set.")
     if len(references) > 1:
-        raise ValueError("Choose only one reference prescription per prescriptions set.")
+        raise ValueError("Choose only one reference prescription per prescription set.")
     if len({name.casefold() for name in set_names}) > 1:
         raise ValueError(
-            "Import one prescriptions set per CSV: the set column contains different names."
+            "Import one prescription set per CSV: the set column contains different names."
         )
     if alpha_betas and any(
         not math.isclose(value, alpha_betas[0], rel_tol=1e-12) for value in alpha_betas
     ):
         raise ValueError(
-            "Import one alpha/beta value per prescriptions set: values differ between rows."
+            "Import one alpha/beta value per prescription set: values differ between rows."
         )
     return {
         "name": set_names[0] if set_names else Path(path).stem,
@@ -1452,7 +1457,7 @@ def export_prescriptions_set(record, filename):
     """Export a configured prescription set as CSV, Excel, or JSON."""
     name = str(record["name"]).strip()
     if not name:
-        raise ValueError("Prescriptions set name is required.")
+        raise ValueError("Prescription set name is required.")
     ab = validated_alpha_beta(record["alpha_beta"])
     rows = validate_schedules(record["prescriptions"])
     path = Path(filename)
@@ -1547,9 +1552,8 @@ def draw_range_plot(ax, result):
                     marker.set_label(label)
                     handle = marker
             legend_handles.append(handle)
-            bound_label = (
-                f"{r['bound_pct']:g}% {'range' if r['profile_measure'] == 'range' else 'SD'} bounds"
-            )
+            bound_measure = "range" if r["profile_measure"] == "range" else "SD"
+            bound_label = f"Profile bounds ({r['bound_pct']:g}% above minimum {bound_measure})"
             lower, upper = r["profile_bounds"]
             if lower is not None and upper is not None and settings["show_bounds"]:
                 ax.axvspan(lower, upper, alpha=settings["bounds_alpha"], color=bounds_color, zorder=0)
@@ -1557,7 +1561,8 @@ def draw_range_plot(ax, result):
                     ax.axvline(edge, ls="--", lw=settings["bounds_width"],
                                alpha=0.7, color=bounds_color, zorder=1)
             if settings["show_summary"]:
-                objective_label = {"sse": "SSE", "sd": "Sample SD", "range": "Range"}[method]
+                minimum_label = {"sse": "Minimum sum of squared deviations",
+                                 "sd": "Minimum sample SD", "range": "Minimum EQD2 range"}[method]
                 objective_unit = " Gy²" if method == "sse" else " Gy"
                 interval = (
                     f"{lower:.3f}–{upper:.3f} Gy"
@@ -1566,12 +1571,12 @@ def draw_range_plot(ax, result):
                 )
                 legend_handles.append(Line2D([], [], linestyle="None", marker="None", label=(
                     rf"$D_q$ = {dq:.4f} Gy" + "\n"
-                    f"{objective_label} min = {values[i]:.3f}{objective_unit}\n"
-                    f"{bound_label}: {interval}"
+                    f"{minimum_label} = {values[i]:.3f}{objective_unit}\n"
+                    f"{bound_label} = {interval}"
                 )))
                 summary_fonts[len(legend_handles) - 1] = settings["summary_font"]
         ax.set_xlabel(
-            settings["x_label"] or "Candidate parameter ($q$) [Gy]",
+            settings["x_label"] or PLOT_Q_LABEL,
             fontsize=settings["axis_font"],
             fontweight="bold" if settings["bold_axis_labels"] else "normal",
             fontfamily=settings["font_family"],
@@ -1748,7 +1753,7 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
         reference = float(EQD2_FN(input_ab, dq, reference_row.dose_per_fraction_gy,
                                    reference_row.fractions))
     analysis = {
-        "name": dataset.get("name") or "Prescriptions set",
+        "name": dataset.get("name") or "Prescription set",
         "alpha_beta": ab,
         "input_alpha_beta": input_ab,
         "D_q": dq,
@@ -1980,31 +1985,31 @@ def clinical_basic_summary(clinical):
         if stats["lq_span"] is not None:
             rows.append((f"{prefix}LQ EQD2 span", f"{stats['lq_span']:.2f} Gy"))
         if stats["lq_rd_span_ratio"] is not None:
-            rows.append((f"{prefix}LQ / RD EQD2 span", f"{stats['lq_rd_span_ratio']:.1f}×"))
+            rows.append((f"{prefix}LQ-to-RD EQD2 span ratio", f"{stats['lq_rd_span_ratio']:.1f}×"))
         return rows
 
     mean, low, high = (clinical[key] for key in ("mean", "minimum", "maximum"))
     trend = clinical["linear"]
     rows = [
-        ("Observed prescriptions", str(len(clinical["observations"]))),
+        ("Prescriptions with recorded local control", str(len(clinical["observations"]))),
         ("Mean RD EQD2", f"{mean[0]:.2f} Gy"),
-        ("Mean local control", f"{mean[1]:.2f}%"),
-        ("RD EQD2 range", f"{low[0]:.2f}–{high[0]:.2f} Gy"),
-        ("Local control range", f"{low[1]:.2f}–{high[1]:.2f}%"),
+        ("Mean local tumor control", f"{mean[1]:.2f}%"),
+        ("RD EQD2 minimum–maximum", f"{low[0]:.2f}–{high[0]:.2f} Gy"),
+        ("Local tumor control minimum–maximum", f"{low[1]:.2f}–{high[1]:.2f}%"),
         *spans(clinical),
         (
-            "Linear trend",
+            "Linear regression equation",
             f"{mean[1]:.2f} {trend['slope']:+.3g} × (EQD2 − {mean[0]:.2f})"
             if trend else "Unavailable at constant EQD2",
         ),
     ]
     if trend and trend["r_squared"] is not None:
-        rows.append(("R²", f"{trend['r_squared']:.3f}"))
+        rows.append(("Coefficient of determination (R²)", f"{trend['r_squared']:.3f}"))
     cluster = clinical["cluster"]
     if cluster is not None:
         low, high = cluster["minimum"], cluster["maximum"]
         rows.append(("Cluster", f"{len(cluster['indices'])} prescriptions"))
-        rows.append(("Cluster RD EQD2 range", f"{low[0]:.2f}–{high[0]:.2f} Gy"))
+        rows.append(("Cluster RD EQD2 minimum–maximum", f"{low[0]:.2f}–{high[0]:.2f} Gy"))
         rows.append(("Cluster local control range", f"{low[1]:.2f}–{high[1]:.2f}%"))
         rows.extend(spans(cluster, "Cluster "))
     return rows
@@ -2022,7 +2027,7 @@ def clinical_beta_summary(clinical):
     summary = (
         f"{slope} · Precision {fit['precision']:.4g}\n"
         f"At {fit['center_Gy']:.2f} Gy, fitted mean {mean:.2f}% and "
-        f"central 95% beta distribution interval {low:.2f}–{high:.2f}%."
+        f"central 95% fitted beta interval {low:.2f}–{high:.2f}%."
     )
     if fit["adjusted_endpoints"]:
         summary += (
@@ -2035,22 +2040,22 @@ def clinical_beta_summary(clinical):
 def analysis_summary(a):
     rd = a["models"]["RD"]
     rows = [
-        ("Prescriptions set", a["name"]),
+        ("Prescription set", a["name"]),
         ("Prescriptions (N)", rd["N"]),
         (
             "Reference prescription",
             a["reference_prescription"].name if a["reference_prescription"] else "N/A",
         ),
         ("Reference EQD2 (Gy)", a["reference"]),
-        ("Selected α/β (Gy)", a["alpha_beta"]),
+        ("α/β at the optimum (Gy)", a["alpha_beta"]),
         ("Input α/β (Gy, q ≥ 0)", a["input_alpha_beta"]),
         ("Dq (Gy)", a["D_q"]),
         ("s (Gy⁻¹)", a["s"]),
         ("r", a["r"]),
         ("Optimization criterion", OPTIMIZATION_METHODS[a["method"]]),
         ("Minimum location", "Search boundary" if a["boundary"] else "Interior"),
-        ("Minimum fraction dose (Gy)", min(p["d_Gy"] for p in a["prescriptions"])),
-        ("Maximum fraction dose (Gy)", max(p["d_Gy"] for p in a["prescriptions"])),
+        ("Minimum dose per fraction (Gy)", min(p["d_Gy"] for p in a["prescriptions"])),
+        ("Maximum dose per fraction (Gy)", max(p["d_Gy"] for p in a["prescriptions"])),
     ]
     names = [
         ("Mean EQD2 (Gy)", "mean"),
@@ -2058,14 +2063,14 @@ def analysis_summary(a):
         ("RSD (%)", "RSD"),
         ("Minimum EQD2 (Gy)", "minimum"),
         ("Maximum EQD2 (Gy)", "maximum"),
-        ("Full EQD2 range (Gy)", "full_range"),
+        ("EQD2 span (Gy)", "full_range"),
         ("SSE (Gy²)", "SSE"),
         ("Trend intercept (Gy)", "intercept"),
         ("Trend slope", "slope"),
         ("Absolute trend excursion (Gy)", "delta_trend"),
         ("η (%)", "eta"),
-        ("Mean 95% CI lower (Gy)", "CI95_lower"),
-        ("Mean 95% CI upper (Gy)", "CI95_upper"),
+        ("Lower 95% CI limit for the mean (Gy)", "CI95_lower"),
+        ("Upper 95% CI limit for the mean (Gy)", "CI95_upper"),
     ]
     for model in ("RD", "LQ"):
         rows.extend((model + " " + label, a["models"][model][key]) for label, key in names)
@@ -2190,10 +2195,14 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
     return a["robustness"]
 
 
-def _analysis_stem(name):
+def _filename_stem(name):
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-    clean = re.sub(r"[^A-Za-z0-9]+", "_", ascii_name).strip("_")[:65] or "set"
-    return clean + "_" + hashlib.sha256(name.encode()).hexdigest()[:6]
+    words = re.findall(r"[A-Za-z0-9]+", ascii_name)
+    return "".join(word[0].upper() + word[1:] for word in words)[:65] or "PrescriptionSet"
+
+
+def _analysis_stem(name):
+    return _filename_stem(name) + hashlib.sha256(name.encode()).hexdigest()[:6].upper()
 
 
 def _latex_escape(value):
@@ -2287,14 +2296,16 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         ]
     written = []
     if format == "xlsx":
-        path = folder / f"{stem}_analysis.xlsx"
+        path = folder / f"{stem}AnalysisResults.xlsx"
         write_excel_tables(path, tables)
         written.append(path)
     elif format in ("csv", "tsv"):
         for label, rows in tables.items():
             if not rows:
                 continue
-            path = folder / f"{stem}_{label}.{format}"
+            table_name = {"prescriptions": "PrescriptionDoseResults", "summary": "AnalysisSummary",
+                          "trends": "EQD2TrendStatistics"}.get(label, _filename_stem(label))
+            path = folder / f"{stem}{table_name}.{format}"
             with path.open("w", encoding="utf-8-sig", newline="") as fp:
                 writer = csv.DictWriter(
                     fp, fieldnames=list(rows[0]), delimiter="\t" if format == "tsv" else ","
@@ -2303,7 +2314,7 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
                 writer.writerows(rows)
             written.append(path)
     elif format == "json":
-        path = folder / f"{stem}_analysis.json"
+        path = folder / f"{stem}AnalysisResults.json"
         payload = {
             "name": a["name"],
             "alpha_beta": a["alpha_beta"],
@@ -2315,7 +2326,7 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         )
         written.append(path)
     elif format in ("tex", "latex"):
-        path = folder / f"{stem}_tables.tex"
+        path = folder / f"{stem}AnalysisTables.tex"
         lines = ["% Requires \\\\usepackage{graphicx} for wide tables."]
         headings = {
             "prescription": "Prescription",
@@ -2390,7 +2401,7 @@ def _results_report_blocks(detail, figures):
          f"{min(doses):.2f} to {max(doses):.2f} Gy."),
         ("heading", "Determination of Dq and EQD2 Agreement"),
         ("table", "Selected prescriptions and their RD and LQ EQD2 and RD BED.",
-         ("Prescription", "D (Gy)", "n", "d (Gy)", "RD EQD2 (Gy)", "LQ EQD2 (Gy)", "RD BED (Gy)"),
+         ("Prescription", "Total dose (Gy)", "n", "Dose per fraction (Gy)", "RD EQD2 (Gy)", "LQ EQD2 (Gy)", "RD BED (Gy)"),
          [(p["prescription"], number(p["D_Gy"]), str(p["n"]), number(p["d_Gy"]),
            number(p["RD_EQD2_Gy"]), number(p["LQ_EQD2_Gy"]), number(p["RD_BED_Gy"])) for p in rows]
          + [("Mean ± SD", "", "", "", f"{rd['mean']:.2f} ± {rd['SD']:.2f}",
@@ -2432,7 +2443,7 @@ def _results_report_blocks(detail, figures):
         (f"Minimum objective ({objective_unit})", number(result[metric][result["idx"]], 4)),
         ("Mean EQD2 (Gy)", number(rd["mean"])), ("Sample SD (Gy)", number(rd["SD"])),
         ("RSD (%)", number(rd["RSD"])), ("Minimum EQD2 (Gy)", number(rd["minimum"])),
-        ("Maximum EQD2 (Gy)", number(rd["maximum"])), ("Full EQD2 range (Gy)", number(rd["full_range"])),
+        ("Maximum EQD2 (Gy)", number(rd["maximum"])), ("EQD2 span (Gy)", number(rd["full_range"])),
         ("Linear EQD2 slope", number(rd["slope"], 5, signed=True)),
         ("Absolute trend excursion (Gy)", number(rd["delta_trend"], 3)), ("η (%)", number(rd["eta"], 3)),
     ]))
@@ -2667,26 +2678,29 @@ def export_complete_report(analysis, destination, format_name, alpha_beta_values
     with tempfile.TemporaryDirectory(prefix=".rd-report-", dir=directory) as scratch:
         scratch = Path(scratch)
         suffix = ".pdf" if latex else ".png"
-        figures = {name: scratch / (name + suffix) for name in ("dispersion", "profile")}
+        result = {"sets": [{"name": detail["name"], "result": detail["source_result"]}],
+                  "method": detail["method"]}
+        figures = {
+            "dispersion": scratch / _plot_filename("dispersion", detail, suffix),
+            "profile": scratch / _plot_filename("profile", result, suffix),
+        }
         _report_progress(progress, .67, "Rendering EQD2 dispersion")
         export_dispersion_plot(detail, figures["dispersion"])
         _report_progress(progress, .76, "Rendering optimization profile")
-        result = {"sets": [{"name": detail["name"], "result": detail["source_result"]}],
-                  "method": detail["method"]}
         export_image(result, figures["profile"])
         if detail["clinical"] is not None:
             _report_progress(progress, .83, "Rendering observed local tumor control")
-            figures["clinical"] = scratch / ("clinical" + suffix)
+            figures["clinical"] = scratch / _plot_filename("clinical", detail["clinical"], suffix)
             export_clinical_plot(detail["clinical"], figures["clinical"],
                                  show_beta=False, show_summary=False)
         blocks = _results_report_blocks(detail, figures)
         _report_progress(progress, .91, "Writing the Results report")
-        filename = "results" + REPORT_FORMATS[format_name]
+        filename = "CompleteResultsReport" + REPORT_FORMATS[format_name]
         writer = {"LaTeX": _write_report_latex, "Word": _write_report_word, "PDF": _write_report_pdf}[format_name]
         writer(scratch / filename, blocks)
         _report_progress(progress, .99, "Finalizing the Results report")
         if latex:
-            base = "Results_" + _analysis_stem(detail["name"])
+            base = "CompleteResultsReportFor" + _analysis_stem(detail["name"])
             for index in count():
                 bundle = directory / (base if index == 0 else f"{base}_{index + 1}")
                 try:
@@ -2831,16 +2845,16 @@ def _label_plot_points(ax, points):
 DISPERSION_OVERLAYS = {
     "show_rd_trend": "Show RD linear trend",
     "show_lq_trend": "Show LQ linear trend",
-    "show_reference": "Show reference line",
+    "show_reference": "Show reference EQD2 line",
     "show_rd_mean": "Show RD mean line",
-    "show_lq_mean": "Show LQ mean line",
+    "show_lq_mean": "Show LQ EQD2 mean line",
     "show_sd_band": "Show RD standard deviation band",
-    "show_trend_equations": "Show trend equations",
+    "show_trend_equations": "Show linear fit equations",
 }
 
 CLINICAL_OVERLAYS = {
-    "show_mean": "Show observed mean line",
-    "show_clinical_trend": "Show clinical linear fit",
+    "show_mean": "Show mean local tumor control line",
+    "show_clinical_trend": "Show linear regression line",
     "show_cluster": "Show prescription cluster",
 }
 
@@ -2860,6 +2874,8 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     rd = np.array([p["RD_EQD2_Gy"] for p in rows])
     lq = np.array([p["LQ_EQD2_Gy"] for p in rows])
     show_lq = show_lq and a["models"]["LQ"]["mean"] is not None
+    if style is None:
+        style = plot_output_defaults("dispersion", a, {"show_lq": show_lq})
     stats = a["models"]["RD"]
     blue = (style or {}).get("curve_color") or "#1f77b4"
     marker_size = (style or {}).get("minimum_size")
@@ -2878,16 +2894,16 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     reference = reference if show_reference else None
     if reference is not None:
         ax.axhline(
-            reference, color="gold", ls="--", lw=1.8, label=f"Reference = {reference:.2f} Gy"
+            reference, color="gold", ls="--", lw=1.8, label=f"Reference EQD2 = {reference:.2f} Gy"
         )
         y_ranges.append([reference])
     line = np.linspace(float(d.min()), float(d.max()), 200)
     if show_rd_trend and stats["slope"] is not None:
         trend = stats["intercept"] + stats["slope"] * line
-        ax.plot(line, trend, "k:", lw=1.8, label="RD linear trend")
+        ax.plot(line, trend, "k:", lw=1.8, label="RD linear fit")
         y_ranges.append(trend)
     ax.scatter(d, rd, s=marker_size**2 if marker_size is not None else 60, c=blue,
-               edgecolors="black", linewidths=0.7, label="RD schedule EQD2", zorder=4)
+               edgecolors="black", linewidths=0.7, label="RD EQD2", zorder=4)
     if show_lq:
         y_ranges.append(lq)
         ls = a["models"]["LQ"]
@@ -2902,7 +2918,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
                 color=orange,
                 ls=":",
                 lw=1.8,
-                label="LQ linear trend",
+                label="LQ linear fit",
             )
             y_ranges.append(trend)
         ax.scatter(
@@ -2913,7 +2929,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
             edgecolors=orange,
             marker="s",
             lw=1.5,
-            label="LQ schedule EQD2",
+            label="LQ EQD2",
             zorder=5,
         )
     ax.set_xlim(float(d.min()) - 0.20, float(d.max()) + 0.25)
@@ -2934,26 +2950,21 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     else:
         ax.yaxis.set_major_locator(MaxNLocator(nbins=7, min_n_ticks=3))
     ax.grid(True, color="#b7b7b7", alpha=0.25, ls=":", lw=0.8)
-    ax.set_ylabel("EQD2 [Gy]", fontsize=13, fontweight="bold")
-    ax.set_xlabel(r"Dose per fraction, $d$ [Gy]", fontsize=13, fontweight="bold")
+    ax.set_ylabel(DISPERSION_Y_LABEL)
+    ax.set_xlabel(DISPERSION_X_LABEL)
     ax.xaxis.set_label_coords(0.5, -0.10)
     ax.tick_params(axis="both", labelsize=10)
-    fig.suptitle(
-        "RD and LQ EQD2 vs dose per fraction" if show_lq else "RD EQD2 vs dose per fraction",
-        fontsize=18,
-        fontweight="bold",
-        y=0.98,
-    )
+    fig.suptitle(style["title"], y=0.98)
     lines = [
-        "RD statistics",
+        "EQD2 summary",
         rf"$\alpha/\beta$ = {a['alpha_beta']:g} Gy",
         rf"$D_q$ = {a['D_q']:.4f} Gy",
-        f"N = {stats['N']}",
-        f"Mean = {stats['mean']:.2f} Gy",
-        f"SD = {stats['SD']:.2f} Gy",
+        f"Prescriptions (N) = {stats['N']}",
+        f"Mean RD EQD2 = {stats['mean']:.2f} Gy",
+        f"Sample SD of RD EQD2 = {stats['SD']:.2f} Gy",
     ]
     if show_ci:
-        lines.append(f"95% CI:\n{stats['CI95_lower']:.2f}–{stats['CI95_upper']:.2f} Gy")
+        lines.append(f"95% CI for the RD mean\n{stats['CI95_lower']:.2f}–{stats['CI95_upper']:.2f} Gy")
     for model, enabled in (("RD", show_rd_trend), ("LQ", show_lq and show_lq_trend)):
         if not (show_summary and enabled) or show_trend_equations is False:
             continue
@@ -2968,29 +2979,28 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles, strict=True))
     order = [
-        "RD schedule EQD2",
-        "RD linear trend",
+        "RD EQD2",
+        "RD linear fit",
         f"RD mean = {stats['mean']:.2f} Gy",
         r"RD mean $\pm$ SD",
     ]
     if show_lq:
         order += [
-            "LQ schedule EQD2",
-            "LQ linear trend",
+            "LQ EQD2",
+            "LQ linear fit",
             f"LQ mean = {a['models']['LQ']['mean']:.2f} Gy",
         ]
     if reference is not None:
-        order += [f"Reference = {reference:.2f} Gy"]
+        order += [f"Reference EQD2 = {reference:.2f} Gy"]
     _apply_analysis_plot_style(fig, ax, style)
     legend = None
-    if style is None or style["show_legend"]:
+    if style["show_legend"]:
         extent = _plot_y_extent(y_ranges)
         legend = _place_plot_legend(
-            ax, ((d.min(), d.max()), extent), 10 if style is None else style["legend_font"],
-            (style or {}).get("legend_location", "lower center"),
+            ax, ((d.min(), d.max()), extent), style["legend_font"], style["legend_location"],
             handles=[by_label[label] for label in order if label in by_label],
         )
-        if extent[0] >= 0 and (style is None or style["y_min"] == ""):
+        if extent[0] >= 0 and style["y_min"] == "":
             _hide_negative_ticks(ax)
     if show_summary or show_labels:
         points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue)
@@ -3132,6 +3142,8 @@ def draw_clinical_plot(
         fig.text(0.5, 0.5, "Enter local tumor control for a selected prescription to see its EQD2 here.",
                  ha="center", va="center", wrap=True)
         return
+    if style is None:
+        style = plot_output_defaults("clinical", clinical)
 
     height_pt = max(1, fig.get_figheight() * 72)
     bottom = 0.20 if show_summary else min(0.28, 42 / height_pt)
@@ -3152,14 +3164,14 @@ def draw_clinical_plot(
     color = (style or {}).get("curve_color") or "#16384b"
     marker_size = (style or {}).get("minimum_size", math.sqrt(44))
     ax.scatter(eqd2, control, marker="o", s=marker_size**2, color=color, edgecolor="white", linewidth=0.7,
-               label="Observed local control", zorder=5, clip_on=False)
+               label="Observed local tumor control", zorder=5, clip_on=False)
     if show_mean:
-        ax.axhline(clinical["mean"][1], color="#6b7785", linestyle=":", label="Observed mean")
+        ax.axhline(clinical["mean"][1], color="#6b7785", linestyle=":", label="Mean local tumor control")
     trend = clinical["linear"]
     if show_clinical_trend and trend is not None:
         values = clinical["mean"][1] + trend["slope"] * (dose_grid - clinical["mean"][0])
-        label = (rf"Linear fit ($R^2={trend['r_squared']:.3f}$)"
-                 if trend["r_squared"] is not None else "Linear fit")
+        label = (rf"Linear regression ($R^2={trend['r_squared']:.3f}$)"
+                 if trend["r_squared"] is not None else "Linear regression")
         ax.plot(dose_grid, values, color="#44566c", linestyle="--", label=label)
         y_ranges.append(values)
     if (show_beta or show_interval) and clinical["beta"]:
@@ -3167,11 +3179,11 @@ def draw_clinical_plot(
         x_extent = (beta_grid.min(), beta_grid.max())
         mean, lower, upper = _beta_control_prediction(clinical["beta"], beta_grid)
         if show_beta:
-            ax.plot(beta_grid, mean, color="#a34819", linewidth=1.8, label="Beta distribution mean")
+            ax.plot(beta_grid, mean, color="#a34819", linewidth=1.8, label="Fitted beta mean")
             y_ranges.append(mean)
         if show_interval:
             ax.fill_between(beta_grid, lower, upper, color="#f8e6d8",
-                            label="Central 95% beta distribution interval", zorder=0)
+                            label="Central 95% fitted beta interval", zorder=0)
             y_ranges.extend([lower, upper])
     x_pad = max(1.0, (high[0] - low[0]) * 0.12)
     extent = _plot_y_extent(y_ranges)
@@ -3179,21 +3191,20 @@ def draw_clinical_plot(
     y_pad = max(2.5, (high_y - low_y) * 0.12)
     ax.set(xlim=(low[0] - x_pad, high[0] + x_pad),
            ylim=(max(0, low_y - y_pad), min(100, high_y + y_pad)),
-           xlabel="Prescription RD EQD2 (Gy)", ylabel="Observed local tumor control")
+           xlabel=CLINICAL_X_LABEL, ylabel=CLINICAL_Y_LABEL)
     ax.xaxis.set_major_locator(MaxNLocator(nbins=7))
     ax.yaxis.set_major_formatter(PercentFormatter(xmax=100))
     ax.set_axisbelow(True)
     ax.grid(color="#dce4e8", linestyle=":")
-    fig.suptitle("Local tumor control versus RD EQD2", fontsize=16, fontweight="bold", y=0.975)
+    fig.suptitle(CLINICAL_TITLE, y=0.975)
     if show_summary:
         stats = clinical_basic_summary(clinical)
-        fig.text(0.70, 0.87, "Basic analysis", fontsize=11, fontweight="bold", va="top")
+        fig.text(0.70, 0.87, "Clinical summary", fontsize=11, fontweight="bold", va="top")
         fig.text(0.70, 0.82, "\n".join(f"{key}\n{value}" for key, value in stats),
                  fontsize=8.5, va="top", linespacing=1.05)
     _apply_analysis_plot_style(fig, ax, style)
-    if style is None or style["show_legend"]:
-        _place_plot_legend(ax, (x_extent, extent), 8.5 if style is None else style["legend_font"],
-                           (style or {}).get("legend_location", "lower center"))
+    if style["show_legend"]:
+        _place_plot_legend(ax, (x_extent, extent), style["legend_font"], style["legend_location"])
     y_min, y_max = ax.get_ylim()
     if (y_min < 0 or y_max > 100) and max(0, y_min) < min(100, y_max):
         ticks = MaxNLocator(nbins=7).tick_values(max(0, y_min), min(100, y_max))
@@ -3268,21 +3279,34 @@ def _export_analysis_plot(data, filename, ppi, draw, size, style=None, **options
     fig.clear()
 
 
-def export_dispersion_plot(a, filename, ppi=300, **options):
+def export_dispersion_plot(a, filename, ppi=DEFAULT_PLOT_PPI, **options):
     options.setdefault("reference", a["reference"])
-    _export_analysis_plot(a, filename, ppi, draw_dispersion_plot, (8, 7.2), **options)
+    _export_analysis_plot(a, filename, ppi, draw_dispersion_plot, DEFAULT_PLOT_SIZE, **options)
 
 
-def export_clinical_plot(clinical, filename, ppi=300, **options):
-    _export_analysis_plot(clinical, filename, ppi, draw_clinical_plot, (10, 6.4), **options)
+def export_clinical_plot(clinical, filename, ppi=DEFAULT_PLOT_PPI, **options):
+    _export_analysis_plot(clinical, filename, ppi, draw_clinical_plot, DEFAULT_PLOT_SIZE, **options)
 
 
-PLOT_DIMENSIONS = {"dispersion": (8, 7.2), "clinical": (10, 6.4)}
 PLOT_NAMES = {
     "profile": "Optimization profile",
     "dispersion": "EQD2 dispersion",
     "clinical": "Clinical evaluation",
 }
+
+
+def _plot_filename(kind, data, suffix, *, show_lq=True):
+    if kind == "profile":
+        metric = {"sse": "SumOfSquaredDeviations", "sd": "SampleStandardDeviation", "range": "Range"}
+        name = f"RDEQD2{metric[data['method']]}MinimizationProfile"
+    elif kind == "dispersion":
+        models = "RDAndLQ" if show_lq and data["models"]["LQ"]["mean"] is not None else "RD"
+        name = f"{models}EQD2VersusDosePerFraction"
+    else:
+        name = "ObservedLocalTumorControlVersusRDEQD2"
+    return name + suffix
+
+
 MANUAL_URL = "https://joliverapps.github.io/RD_Dq_Optimizer/"
 
 
@@ -3315,40 +3339,32 @@ def plot_output_defaults(kind, data=None, display=None):
     if kind == "profile":
         method = data["method"] if data is not None else "sse"
         style = dict(DEFAULT_PLOT_SETTINGS, title=DEFAULT_PLOT_TITLES[method],
-                     x_label=r"Candidate parameter ($q$) [Gy]", y_label=PLOT_Y_LABELS[method])
+                     x_label=PLOT_Q_LABEL, y_label=PLOT_Y_LABELS[method])
     else:
-        width, height = PLOT_DIMENSIONS[kind]
-        style = {
-            "width_in": width, "height_in": height, "font_family": "DejaVu Sans",
-            "show_title": True, "show_legend": True, "show_grid": True, "tight_crop": True,
-            "show_labels": display.get("show_labels", True), "y_min": "", "y_max": "",
-            "legend_location": "lower center", "grid_style": ":", "line_style": "Default",
-            "line_width": "", "curve_color": "#1f77b4" if kind == "dispersion" else "#16384b",
-            "grid_alpha": 0.25 if kind == "dispersion" else 1.0,
-            "minimum_size": 7.75 if kind == "dispersion" else 6.63,
-        }
+        style = {key: value for key, value in DEFAULT_PLOT_SETTINGS.items()
+                 if key not in ("show_curves", "show_bounds", "show_minimum",
+                                "bounds_color", "bounds_width", "bounds_alpha")}
+        style.update(show_labels=display.get("show_labels", True), legend_location="lower center",
+                     line_style="Default", line_width="", minimum_size=7.75 if kind == "dispersion" else 6.63,
+                     curve_color="#1f77b4" if kind == "dispersion" else "#16384b",
+                     grid_alpha=0.25 if kind == "dispersion" else 1.0)
         if kind == "dispersion":
             show_lq = display.get("show_lq", True)
             has_lq = show_lq and (data is None or data["models"]["LQ"]["mean"] is not None)
             style.update(
-                title="RD and LQ EQD2 vs dose per fraction" if has_lq else "RD EQD2 vs dose per fraction",
-                bold_title=True, bold_axis_labels=True,
-                x_label=r"Dose per fraction, $d$ [Gy]", y_label="EQD2 [Gy]",
-                title_font=18, axis_font=13, tick_font=10, legend_font=10, summary_font=10,
+                title="RD and LQ EQD2 versus dose per fraction" if has_lq else "RD EQD2 versus dose per fraction",
+                x_label=DISPERSION_X_LABEL, y_label=DISPERSION_Y_LABEL,
                 show_lq=show_lq, show_ci=display.get("show_ci", True), show_summary=True,
                 stats_location="best",
             )
             style.update(dict.fromkeys(DISPERSION_OVERLAYS, True))
         else:
-            style.update(title="Local tumor control versus RD EQD2",
-                         bold_title=True, bold_axis_labels=False,
-                         x_label="Prescription RD EQD2 (Gy)", y_label="Observed local tumor control",
-                         title_font=16, axis_font=10, tick_font=10, legend_font=8.5, summary_font=8.5,
+            style.update(title=CLINICAL_TITLE, x_label=CLINICAL_X_LABEL, y_label=CLINICAL_Y_LABEL,
                          show_beta=display.get("show_beta", False),
                          show_interval=display.get("show_interval", False),
                          show_summary=display.get("show_summary", False))
             style.update(dict.fromkeys(CLINICAL_OVERLAYS, True))
-    return dict(style, format="PDF", ppi=300)
+    return dict(style, format=DEFAULT_PLOT_FORMAT, ppi=DEFAULT_PLOT_PPI)
 
 
 def _plot_preferences(path):
@@ -3390,6 +3406,14 @@ def _write_plot_preferences(path, settings):
 
 
 def _plot_output_style(values, defaults):
+    values = dict(values)
+    labels = {label: style for style, label in PLOT_LINE_STYLE_LABELS.items()}
+    for key in ("line_style", "grid_style"):
+        if key in values:
+            values[key] = labels.get(values[key], values[key])
+    for key in ("legend_location", "stats_location"):
+        if key in values:
+            values[key] = str(values[key]).lower()
     validated = normalized_plot_settings(values)
     for key in defaults.keys() - validated.keys() - {"format", "ppi"}:
         validated[key] = values[key]
@@ -3403,39 +3427,65 @@ def _plot_output_style(values, defaults):
 
 
 PLOT_OUTPUT_GROUPS = {
-    "Type & resolution": [("format", "File type"), ("ppi", "Resolution (PPI)"),
-                          ("width_in", "Width (inches)"), ("height_in", "Height (inches)"),
-                          ("tight_crop", "Crop to plot content")],
-    "Titles & axes": [("title", "Title"), ("x_label", "Horizontal axis label"),
-                      ("y_label", "Vertical axis label"), ("y_min", "Vertical minimum (optional)"),
-                      ("y_max", "Vertical maximum (optional)"), ("show_title", "Show title")],
-    "Typography": [("font_family", "Font family"), ("title_font", "Title font (pt)"),
-                   ("axis_font", "Axis label font (pt)"), ("tick_font", "Tick label font (pt)"),
-                   ("legend_font", "Legend font (pt)"), ("summary_font", "Statistics font (pt)"),
+    "Output": [("format", "File format"), ("ppi", "Raster resolution (ppi)"),
+                          ("width_in", "Width (in)"), ("height_in", "Height (in)"),
+                          ("tight_crop", "Crop to content")],
+    "Titles & axes": [("title", "Plot title"), ("x_label", "X-axis label"),
+                      ("y_label", "Y-axis label"), ("y_min", "Y-axis minimum (optional)"),
+                      ("y_max", "Y-axis maximum (optional)"), ("show_title", "Show plot title")],
+    "Typography": [("font_family", "Font family"), ("title_font", "Title font size (pt)"),
+                   ("axis_font", "Axis label font size (pt)"), ("tick_font", "Tick label font size (pt)"),
+                   ("legend_font", "Legend font size (pt)"), ("summary_font", "Statistics font size (pt)"),
                    ("bold_title", "Bold title"), ("bold_axis_labels", "Bold axis labels")],
     "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
                    ("show_summary", "Show statistics"), ("legend_location", "Legend position"),
                    ("curve_color", "Primary series color"), ("minimum_size", "Marker size (pt)"),
-                   ("line_style", "Data line style"), ("line_width", "Data line width (pt, optional)"),
-                   ("grid_style", "Grid line style"), ("grid_alpha", "Grid opacity")],
+                   ("line_style", "Line style"), ("line_width", "Line width (pt, optional)"),
+                   ("grid_style", "Grid line style"), ("grid_alpha", "Grid line opacity")],
 }
 PLOT_SPECIFIC_FIELDS = {
-    "profile": [("show_curves", "Show objective curves"), ("show_bounds", "Show profile bounds"),
-                ("show_minimum", "Show minimum markers"), ("bounds_color", "Bounds color (optional)"),
-                ("bounds_width", "Bounds line width"), ("bounds_alpha", "Bounds shading opacity")],
-    "dispersion": [("show_labels", "Label prescriptions"), ("show_lq", "Show LQ"),
-                   ("show_ci", "Show 95% CI of the mean"), ("stats_location", "Stats location"),
+    "profile": [("show_curves", "Show objective function curves"), ("show_bounds", "Show profile bounds"),
+                ("show_minimum", "Show minimum markers"), ("bounds_color", "Profile bounds color (optional)"),
+                ("bounds_width", "Profile bounds line width (pt)"), ("bounds_alpha", "Profile band opacity")],
+    "dispersion": [("show_labels", "Show prescription labels"), ("show_lq", "Show LQ EQD2"),
+                   ("show_ci", "Show 95% confidence interval for the RD mean"), ("stats_location", "Statistics position"),
                    *DISPERSION_OVERLAYS.items()],
-    "clinical": [("show_labels", "Label prescriptions"), *CLINICAL_OVERLAYS.items(),
-                 ("show_beta", "Show beta distribution mean"),
-                 ("show_interval", "Show central 95% beta distribution interval")],
+    "clinical": [("show_labels", "Show prescription labels"), *CLINICAL_OVERLAYS.items(),
+                 ("show_beta", "Show fitted beta mean"),
+                 ("show_interval", "Show central 95% fitted beta interval")],
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
-    "line_style": ("Default", *PLOT_LINE_STYLES), "grid_style": PLOT_LINE_STYLES,
-    "legend_location": PLOT_POSITIONS, "stats_location": PLOT_POSITIONS,
+    "line_style": tuple(PLOT_LINE_STYLE_LABELS.values()),
+    "grid_style": tuple(PLOT_LINE_STYLE_LABELS[style] for style in PLOT_LINE_STYLES),
+    "legend_location": tuple(position.capitalize() for position in PLOT_POSITIONS),
+    "stats_location": tuple(position.capitalize() for position in PLOT_POSITIONS),
 }
 STANDARD_PLOT_ACTION = "Standardize plots…"
+
+
+def _plot_field_text(key, value):
+    if key in ("line_style", "grid_style"):
+        return PLOT_LINE_STYLE_LABELS[value]
+    if key in ("legend_location", "stats_location"):
+        return value.capitalize()
+    return value
+
+
+def _validate_numeric_entry(entry, *, integer=False, signed=False, series=False):
+    """Filter edits while allowing partial numbers. Submit handlers check ranges."""
+    if integer:
+        pattern = re.compile(r"[0-9]*")
+    else:
+        sign = r"[+-]?" if signed else r"\+?"
+        decimal = rf"{sign}(?:[0-9]*\.?[0-9]+|[0-9]+\.?[0-9]*)(?:[eE][+-]?[0-9]*)?"
+        partial = rf"(?:{decimal}|{sign}\.?)"
+        pattern = re.compile(rf"(?: *{decimal} *,)* *{partial} *" if series else partial)
+
+    def validate(value):
+        return pattern.fullmatch(value) is not None
+
+    entry.configure(validate="key", validatecommand=(entry.register(validate), "%P"))
 
 
 def _common_plot_settings():
@@ -3497,6 +3547,8 @@ def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), print
                 widget = ttk.Combobox(body, textvariable=var, values=choices, state="readonly")
             else:
                 widget = ttk.Entry(body, textvariable=var)
+                if key in PLOT_NUMBER_LIMITS or key in ("ppi", "y_min", "y_max"):
+                    _validate_numeric_entry(widget, integer=key == "ppi", signed=key in ("y_min", "y_max"))
             widget.grid(row=row, column=1, sticky="ew", pady=5)
         _bind_vertical_scroll(viewport, viewport)
 
@@ -3555,7 +3607,7 @@ def _render_plot_output(kind, data, display, settings, filename):
             options[key] = settings[key]
     overlays = DISPERSION_OVERLAYS if kind == "dispersion" else CLINICAL_OVERLAYS
     options.update({key: settings[key] for key in overlays if key in settings})
-    _export_analysis_plot(data, filename, ppi, draw, PLOT_DIMENSIONS[kind],
+    _export_analysis_plot(data, filename, ppi, draw, DEFAULT_PLOT_SIZE,
                           style=settings, **options)
 
 
@@ -3583,7 +3635,7 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     notebook.pack(fill="both", expand=True)
     settings_vars = {
         key: tk.BooleanVar(dialog, value=value) if isinstance(value, bool)
-        else tk.StringVar(dialog, value=value)
+        else tk.StringVar(dialog, value=_plot_field_text(key, value))
         for key, value in initial.items()
     }
 
@@ -3594,7 +3646,7 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
         nonlocal keep_saved_fields
         keep_saved_fields = False
         for key, var in settings_vars.items():
-            var.set(defaults[key])
+            var.set(_plot_field_text(key, defaults[key]))
 
     def finish(settings):
         if settings_path is not None:
@@ -3633,7 +3685,7 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
             suffix = IMAGE_FORMATS[fmt]
             path = filedialog.asksaveasfilename(
                 parent=preview, title="Save plot", defaultextension=suffix,
-                initialfile=PLOT_NAMES[kind].lower().replace(" ", "_") + suffix,
+                initialfile=_plot_filename(kind, data, suffix, show_lq=settings.get("show_lq", True)),
                 filetypes=[(fmt, "*" + suffix)],
             )
             if not path:
@@ -4045,7 +4097,7 @@ def _prepare_analysis(datasets, progress=None):
     prepared = {}
     for index, dataset in enumerate(datasets):
         report = _progress_span(progress, index / len(datasets), (index + 1) / len(datasets))
-        _report_progress(report, 0, f"Clinical evaluation: {dataset.get('name') or 'Prescriptions set'}")
+        _report_progress(report, 0, f"Clinical evaluation: {dataset.get('name') or 'Prescription set'}")
         prepared[index] = dataset.get("analysis") or build_analysis(dataset, progress=report)
         _report_progress(report, 1, "Analysis ready")
     return prepared
@@ -4141,8 +4193,8 @@ def configure_desktop_style(root):
               foreground=[("selected", "#007b74"), ("disabled", "#8994a4")])
 
 
-PLOT_VIEW_OPTIONS = ("Show LQ", "Dispersion prescription labels", "95% CI of mean",
-                     "Beta distribution mean", "95% beta distribution interval", "Clinical prescription labels")
+PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion prescription labels", "95% CI for the RD mean",
+                     "Fitted beta mean", "95% fitted beta interval", "Clinical prescription labels")
 
 
 def add_plot_view_options(menu):
@@ -4171,7 +4223,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     if result is None:
         return None
     datasets = (
-        result["sets"] if "sets" in result else [{"name": "Prescriptions set", "result": result}]
+        result["sets"] if "sets" in result else [{"name": "Prescription set", "result": result}]
     )
     try:
         cache = (_prepare_analysis(datasets) if all("analysis" in ds for ds in datasets)
@@ -4194,7 +4246,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         header,
         state="readonly",
         width=68,
-        values=[ds.get("name") or "Prescriptions set" for ds in datasets],
+        values=[ds.get("name") or "Prescription set" for ds in datasets],
     )
     selector.pack(side="left", fill="x", expand=True)
     selector.current(0)
@@ -4245,7 +4297,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             "reference": reference,
         }
 
-    fig = Figure(figsize=(8, 7.2), dpi=100)
+    fig = Figure(figsize=DEFAULT_PLOT_SIZE, dpi=100)
     canvas = FigureCanvasTkAgg(fig, master=plot_page)
     canvas.get_tk_widget().pack(fill="both", expand=True)
 
@@ -4259,16 +4311,18 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     canvas.get_tk_widget().bind("<Configure>", lambda event: redraw(), add="+")
     display_options = {}
     for label, var in [
-        ("Show LQ", show_lq),
+        ("Show LQ EQD2", show_lq),
         ("Prescription labels", show_labels),
-        ("95% CI of mean", show_ci),
+        ("95% CI for the RD mean", show_ci),
     ]:
         control = ttk.Checkbutton(options_bar, text=label, variable=var, command=redraw)
         control.pack(side="left", padx=5)
         name = "Dispersion prescription labels" if var is show_labels else label
         display_options[name] = ("dispersion", var, control, redraw)
     ttk.Label(options_bar, text="Reference EQD2 (Gy)").pack(side="left", padx=(15, 3))
-    ttk.Entry(options_bar, textvariable=reference_var, width=9).pack(side="left")
+    reference_entry = ttk.Entry(options_bar, textvariable=reference_var, width=9)
+    _validate_numeric_entry(reference_entry)
+    reference_entry.pack(side="left")
     ttk.Button(options_bar, text="Apply", command=redraw).pack(side="left", padx=5)
 
     clinical_tabs = ttk.Notebook(clinical_page)
@@ -4286,7 +4340,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     clinical_scroll.pack(side="right", fill="y")
     clinical_text.pack(fill="both", expand=True)
     _bind_vertical_scroll(clinical_information, clinical_text)
-    clinical_figure = Figure(figsize=(10, 6.4), dpi=100)
+    clinical_figure = Figure(figsize=DEFAULT_PLOT_SIZE, dpi=100)
     clinical_canvas = FigureCanvasTkAgg(clinical_figure, master=clinical_plot)
     clinical_canvas.get_tk_widget().pack(fill="both", expand=True)
     show_beta = tk.BooleanVar(value=False)
@@ -4309,8 +4363,8 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
 
     beta_controls = []
     for label, var in [
-        ("Beta distribution mean", show_beta),
-        ("95% beta distribution interval", show_interval),
+        ("Fitted beta mean", show_beta),
+        ("95% fitted beta interval", show_interval),
         ("Prescription labels", clinical_labels),
     ]:
         control = ttk.Checkbutton(clinical_controls, text=label, variable=var, command=redraw_clinical)
@@ -4368,13 +4422,14 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         pfields,
         {
             "prescription": "Prescription",
-            "D_Gy": "D (Gy)",
-            "d_Gy": "d (Gy)",
+            "D_Gy": "Total dose (Gy)",
+            "n": "Fractions",
+            "d_Gy": "Dose per fraction (Gy)",
             "RD_BED_Gy": "RD BED (Gy)",
             "RD_EQD2_Gy": "RD EQD2 (Gy)",
             "LQ_BED_Gy": "LQ BED (Gy)",
             "LQ_EQD2_Gy": "LQ EQD2 (Gy)",
-            "local_control_pct": "Local control (%)",
+            "local_control_pct": "Local tumor control (%)",
             "RD_deviation_Gy": "RD minus mean (Gy)",
             "RD_minus_LQ_Gy": "RD minus LQ (Gy)",
         },
@@ -4391,16 +4446,18 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         side="left"
     )
     ab_values = tk.StringVar()
-    ttk.Entry(robust_controls, textvariable=ab_values, width=25).pack(side="left", padx=7)
+    sensitivity_entry = ttk.Entry(robust_controls, textvariable=ab_values, width=25)
+    _validate_numeric_entry(sensitivity_entry, series=True)
+    sensitivity_entry.pack(side="left", padx=7)
     robust_note = tk.StringVar(
-        value="Run robustness to calculate leave-one-out and α/β sensitivity."
+        value="Run robustness analysis to calculate leave-one-out and α/β sensitivity."
     )
     ttk.Label(robust_page, textvariable=robust_note, wraplength=1120).pack(anchor="w", pady=(0, 7))
     robust_tabs = ttk.Notebook(robust_page)
     robust_tabs.pack(fill="both", expand=True)
     loo_page = ttk.Frame(robust_tabs)
     ab_page = ttk.Frame(robust_tabs)
-    robust_tabs.add(loo_page, text="Leave-one-out")
+    robust_tabs.add(loo_page, text="Leave-one-out recalibration")
     robust_tabs.add(ab_page, text="α/β sensitivity")
     loo_table = table(
         loo_page,
@@ -4452,7 +4509,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
                 + "Boundary = True means that the optimum reached the selected search limit."
             )
         else:
-            robust_note.set("Run robustness to calculate leave-one-out and α/β sensitivity.")
+            robust_note.set("Run robustness analysis to calculate leave-one-out and α/β sensitivity.")
 
     def sensitivity_values():
         values = [validated_alpha_beta(value) for value in ab_values.get().split(",") if value.strip()]
@@ -4473,7 +4530,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         except Exception as exc:
             messagebox.showerror("Robustness analysis", str(exc), parent=window)
 
-    ttk.Button(robust_controls, text="Run robustness", command=calculate_robustness).pack(
+    ttk.Button(robust_controls, text="Run robustness analysis", command=calculate_robustness).pack(
         side="left", padx=5
     )
 
@@ -4504,7 +4561,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
                     suffix = REPORT_FORMATS[choice]
                     destination = filedialog.asksaveasfilename(
                         parent=dialog, title="Save complete report", defaultextension=suffix,
-                        initialfile=f"Results_{_analysis_stem(detail['name'])}{suffix}",
+                        initialfile=f"CompleteResultsReportFor{_filename_stem(detail['name'])}{suffix}",
                         filetypes=[(choice, "*" + suffix)],
                     )
                 if not destination:
@@ -4608,11 +4665,11 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             dialog.destroy()
             export_report_dialog()
 
-        ttk.Button(body, text="Complete report…", command=choose_report).grid(
+        ttk.Button(body, text="Export complete report…", command=choose_report).grid(
             row=5, column=0, columnspan=2, sticky="w", pady=(8, 0)
         )
         add_dialog_menu(dialog, (("Choose folder and export…", save_tables),
-                                 ("Complete report…", choose_report), ("Cancel", dialog.destroy)))
+                                 ("Export complete report…", choose_report), ("Cancel", dialog.destroy)))
 
     ttk.Button(toolbar, text="Export results…", command=export_tables_dialog).pack(side="left")
 
@@ -4641,7 +4698,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         if clinical:
             summary = clinical_basic_summary(clinical)
             information = (
-                "Basic analysis\n" + "\n".join(f"{key}: {value}" for key, value in summary)
+                "Clinical summary\n" + "\n".join(f"{key}: {value}" for key, value in summary)
                 + "\n\nBeta distribution fit\n" + clinical_beta_summary(clinical)
             )
         else:
@@ -4693,7 +4750,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             analysis_file.entryconfigure("Print plot…", state=state)
             analysis_commands.entryconfigure("Apply reference EQD2",
                                              state="normal" if selected_plot() == "dispersion" else "disabled")
-            analysis_commands.entryconfigure("Run robustness",
+            analysis_commands.entryconfigure("Run robustness analysis",
                                              state="normal" if tabs.select() == str(robust_page) else "disabled")
             sync_plot_view_options(view_menu, display_options, selected_plot())
 
@@ -4720,13 +4777,13 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         analysis_file.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_selected_plot)
         analysis_file.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_selected_plot)
         analysis_file.add_command(label="Export results…", command=export_tables_dialog)
-        analysis_file.add_command(label="Complete report…", command=export_report_dialog)
+        analysis_file.add_command(label="Export complete report…", command=export_report_dialog)
         analysis_file.add_separator()
         analysis_file.add_command(label="Close", command=window.destroy)
         analysis_commands = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="Analysis", menu=analysis_commands)
         analysis_commands.add_command(label="Apply reference EQD2", command=redraw)
-        analysis_commands.add_command(label="Run robustness", command=calculate_robustness)
+        analysis_commands.add_command(label="Run robustness analysis", command=calculate_robustness)
         view_menu = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="View", menu=view_menu)
         for page in tabs.tabs():
@@ -4785,26 +4842,28 @@ def launch_gui(db_path=None):
     var_bound_pct = tk.StringVar(value="5")
     method_labels = {
         "sse": "Sum of squared deviations",
-        "sd": "Standard deviation",
+        "sd": "Sample standard deviation",
         "range": "Range (max − min)",
     }
     var_method = tk.StringVar(value=method_labels["sse"])
     plot_settings_path = store.path.with_name("plot_settings.json")
     for index, (label, var) in enumerate(
-        [("q start (Gy)", var_start), ("q end (Gy)", var_end), ("q step (Gy)", var_step)]
+        [("Search start (Gy)", var_start), ("Search end (Gy)", var_end), ("Search step (Gy)", var_step)]
     ):
         ttk.Label(controls, text=label).grid(row=index * 2, column=0, sticky="w", pady=(0, 3))
-        ttk.Entry(controls, textvariable=var, width=24).grid(
-            row=index * 2 + 1, column=0, sticky="ew", pady=(0, 8)
-        )
-    ttk.Label(controls, text="Minimization criterion").grid(row=6, column=0, sticky="w", pady=(0, 3))
+        entry = ttk.Entry(controls, textvariable=var, width=24)
+        _validate_numeric_entry(entry, signed=var is not var_step)
+        entry.grid(row=index * 2 + 1, column=0, sticky="ew", pady=(0, 8))
+    ttk.Label(controls, text="Objective function").grid(row=6, column=0, sticky="w", pady=(0, 3))
     methods = ttk.Combobox(
         controls, textvariable=var_method, state="readonly", width=26,
         values=list(method_labels.values()),
     )
     methods.grid(row=7, column=0, sticky="ew", pady=(0, 8))
-    ttk.Label(controls, text="Near-optimal bounds (%)").grid(row=8, column=0, sticky="w", pady=(0, 3))
-    ttk.Entry(controls, textvariable=var_bound_pct).grid(row=9, column=0, sticky="ew")
+    ttk.Label(controls, text="Profile tolerance (%)").grid(row=8, column=0, sticky="w", pady=(0, 3))
+    tolerance_entry = ttk.Entry(controls, textvariable=var_bound_pct)
+    _validate_numeric_entry(tolerance_entry)
+    tolerance_entry.grid(row=9, column=0, sticky="ew")
     controls.columnconfigure(0, weight=1)
     _bind_vertical_scroll(settings_canvas, settings_canvas)
 
@@ -4863,7 +4922,7 @@ def launch_gui(db_path=None):
     prescription_tabs.enable_traversal()
     prescription_tabs.pack(fill="both", expand=True)
     empty_prescriptions = ttk.Label(
-        prescription_list, text="Select a prescriptions set to view its prescriptions."
+        prescription_list, text="Select a prescription set to view its prescriptions."
     )
     tab_views = {}
     dataset_cache = {}
@@ -4908,18 +4967,18 @@ def launch_gui(db_path=None):
     )
     results_table = ttk.Treeview(results_grid, columns=columns, show="headings", height=2)
     for key, label, width in [
-        ("prescriptions_set", "Prescriptions set", 250),
+        ("prescriptions_set", "Prescription set", 250),
         ("N", "Prescriptions", 90),
-        ("ab", "Selected α/β (Gy)", 125),
+        ("ab", "α/β at the optimum (Gy)", 125),
         ("dq", "Dq (Gy)", 100),
-        ("criterion", "Minimized objective", 155),
+        ("criterion", "Minimum objective value", 155),
         ("mean", "Mean EQD2 (Gy)", 125),
-        ("sample_sd", "EQD2 SD (Gy)", 120),
+        ("sample_sd", "Sample SD of EQD2 (Gy)", 120),
         ("rsd", "RSD (%)", 85),
         ("eta", "η (%)", 85),
         ("range", "EQD2 range (Gy)", 120),
         ("bounds", "Dq profile bounds (Gy)", 175),
-        ("location", "Minimum", 95),
+        ("location", "Minimum location", 125),
     ]:
         results_table.heading(key, text=label)
         results_table.column(
@@ -4983,7 +5042,7 @@ def launch_gui(db_path=None):
         analysis_menu.entryconfigure("Run optimization", state=run_state)
         analysis_menu.entryconfigure("Analysis…", state=analysis_state)
         file_menu.entryconfigure("Export results…", state=analysis_state)
-        file_menu.entryconfigure("Complete report…", state=analysis_state)
+        file_menu.entryconfigure("Export complete report…", state=analysis_state)
         export_button.configure(state=analysis_state)
         view = result_holder.get("embedded_analysis")
         plot_ready = analysis_state == "normal" and workspace_tabs.select() == str(results_area) and (
@@ -4995,7 +5054,7 @@ def launch_gui(db_path=None):
         analysis_menu.entryconfigure("Apply reference EQD2", state=(
             "normal" if view is not None and results_visible and view.is_dispersion() else "disabled"
         ))
-        analysis_menu.entryconfigure("Run robustness", state=(
+        analysis_menu.entryconfigure("Run robustness analysis", state=(
             "normal" if view is not None and results_visible and view.is_robustness() else "disabled"
         ))
         sync_plot_view_options(view_menu, view.display_options if view else None,
@@ -5146,7 +5205,9 @@ def launch_gui(db_path=None):
         ab_bar.pack(fill="x", pady=(0, 5))
         ttk.Label(ab_bar, text="α/β (Gy)").pack(side="left", padx=(0, 6))
         ab = tk.StringVar(value=selections.alpha_beta_text[key])
-        ttk.Entry(ab_bar, textvariable=ab, width=12).pack(side="left")
+        ab_entry = ttk.Entry(ab_bar, textvariable=ab, width=12)
+        _validate_numeric_entry(ab_entry)
+        ab_entry.pack(side="left")
         ttk.Button(ab_bar, text="Save α/β", width=14, command=lambda: save_main_alpha_beta(key)).pack(
             side="left", padx=(6, 14)
         )
@@ -5154,7 +5215,7 @@ def launch_gui(db_path=None):
         selection_bar.pack(fill="x", pady=(0, 5))
         optimize_all = tk.BooleanVar(frame)
         optimize_all_button = ttk.Checkbutton(
-            selection_bar, text="Optimize all prescriptions", variable=optimize_all,
+            selection_bar, text="Include all prescriptions", variable=optimize_all,
             command=lambda: select_prescriptions(optimize_all.get(), key),
         )
         optimize_all_button.pack(side="left", padx=(0, 12))
@@ -5171,13 +5232,13 @@ def launch_gui(db_path=None):
         tree.tag_configure("even", background="#ffffff")
         tree.tag_configure("odd", background="#f3f6fa")
         for column, heading, width in [
-            ("include", "Optimize", 70),
+            ("include", "Include", 70),
             ("name", "Prescription", 300),
-            ("D", "D (Gy)", 85),
+            ("D", "Total dose (Gy)", 85),
             ("n", "Fractions", 80),
-            ("d", "Gy/fx", 75),
+            ("d", "Dose per fraction (Gy)", 145),
             ("reference", "Reference", 80),
-            ("local_control", "Local control (%)", 120),
+            ("local_control", "Local tumor control (%)", 120),
         ]:
             tree.heading(column, text=heading)
             tree.column(
@@ -5243,30 +5304,30 @@ def launch_gui(db_path=None):
         key = focused.get()
         if key not in dataset_cache:
             messagebox.showinfo(
-                "Export prescriptions set", "Select a prescriptions set first.", parent=root
+                "Export prescription set", "Select a prescription set first.", parent=root
             )
             return
         try:
             record = selections.configured_set(dataset_cache[key])
         except ValueError as exc:
-            messagebox.showerror("Cannot export prescriptions set", str(exc), parent=root)
+            messagebox.showerror("Cannot export prescription set", str(exc), parent=root)
             return
         dialog = tk.Toplevel(root)
-        dialog.title("Export prescriptions set")
+        dialog.title("Export prescription set")
         dialog.transient(root)
         dialog.grab_set()
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
         formats = {"CSV": ".csv", "Excel": ".xlsx", "JSON": ".json"}
         fmt = tk.StringVar(dialog, value="CSV")
-        ttk.Label(body, text="File type").grid(row=0, column=0, padx=(0, 8))
+        ttk.Label(body, text="File format").grid(row=0, column=0, padx=(0, 8))
         ttk.Combobox(body, textvariable=fmt, state="readonly", values=tuple(formats)).grid(row=0, column=1)
 
         def export():
             suffix = formats[fmt.get()]
             path = filedialog.asksaveasfilename(
-                parent=dialog, title="Export prescriptions set", defaultextension=suffix,
-                initialfile=_analysis_stem(record["name"]) + suffix,
+                parent=dialog, title="Export prescription set", defaultextension=suffix,
+                initialfile=_filename_stem(record["name"]) + "PrescriptionSet" + suffix,
                 filetypes=[(fmt.get(), "*" + suffix)],
             )
             if not path:
@@ -5274,7 +5335,7 @@ def launch_gui(db_path=None):
             try:
                 export_prescriptions_set(record, Path(path).with_suffix(suffix))
             except (OSError, ValueError) as exc:
-                messagebox.showerror("Cannot export prescriptions set", str(exc), parent=dialog)
+                messagebox.showerror("Cannot export prescription set", str(exc), parent=dialog)
                 return
             status.set(f"Exported {len(record['prescriptions'])} prescriptions from {record['name']}.")
             dialog.destroy()
@@ -5346,7 +5407,7 @@ def launch_gui(db_path=None):
     def import_set_csv():
         path = filedialog.askopenfilename(
             parent=root,
-            title="Import prescriptions set from CSV",
+            title="Import prescription set from CSV",
             filetypes=[
                 ("CSV files", "*.csv"),
                 ("Tab-separated files", "*.tsv"),
@@ -5358,18 +5419,18 @@ def launch_gui(db_path=None):
         try:
             imported = read_prescriptions_set_csv(path)
         except (OSError, ValueError) as exc:
-            messagebox.showerror("Cannot import prescriptions set", str(exc), parent=root)
+            messagebox.showerror("Cannot import prescription set", str(exc), parent=root)
             return
         edit_dialog(imported=imported)
 
     def edit_dialog(record=None, imported=None):
         dialog = tk.Toplevel(root)
         dialog.title(
-            "Review imported prescriptions set"
+            "Review imported prescription set"
             if imported is not None
-            else "New prescriptions set"
+            else "New prescription set"
             if record is None
-            else "Edit prescriptions set"
+            else "Edit prescription set"
         )
         dialog.geometry("1020x610")
         dialog.minsize(840, 420)
@@ -5379,10 +5440,10 @@ def launch_gui(db_path=None):
         body = ttk.Frame(dialog, padding=12)
         body.pack(fill="both", expand=True)
         top = ttk.LabelFrame(
-            body, text="Prescriptions set information — all fields required", padding=10
+            body, text="Prescription set information — all fields required", padding=10
         )
         top.pack(fill="x")
-        ttk.Label(top, text="Prescriptions set name").grid(row=0, column=0, sticky="w", padx=5)
+        ttk.Label(top, text="Prescription set name").grid(row=0, column=0, sticky="w", padx=5)
         ttk.Label(top, text="α/β (Gy)").grid(row=0, column=1, sticky="w", padx=5)
         draft = record or imported or {}
         set_name = tk.StringVar(value=draft.get("name", ""))
@@ -5391,6 +5452,7 @@ def launch_gui(db_path=None):
         )
         name_entry = tk.Entry(top, textvariable=set_name, width=48)
         ab_entry = tk.Entry(top, textvariable=alpha_beta, width=14)
+        _validate_numeric_entry(ab_entry)
         name_entry.grid(row=1, column=0, sticky="we", padx=5, pady=(0, 4))
         ab_entry.grid(row=1, column=1, sticky="w", padx=5, pady=(0, 4))
         top.columnconfigure(0, weight=1)
@@ -5410,7 +5472,7 @@ def launch_gui(db_path=None):
         column_headers.pack(fill="x", padx=(0, 16))
         widths = (78, 185, 92, 108, 162, 84)
         for column, heading in enumerate(
-            ("Reference", "Prescription name", "D (Gy)", "n (fractions)", "Local tumor control (%)")
+            ("Reference", "Prescription name", "Total dose (Gy)", "Fractions", "Local tumor control (%)")
         ):
             ttk.Label(column_headers, text=heading).grid(row=0, column=column, sticky="w", padx=3)
         for column, width in enumerate(widths):
@@ -5466,6 +5528,9 @@ def launch_gui(db_path=None):
             e_D = tk.Entry(frame, textvariable=D_var, width=8)
             e_n = tk.Entry(frame, textvariable=n_var, width=8)
             e_control = tk.Entry(frame, textvariable=control_var, width=12)
+            _validate_numeric_entry(e_D)
+            _validate_numeric_entry(e_n, integer=True)
+            _validate_numeric_entry(e_control)
             for column, entry in enumerate((e_name, e_D, e_n, e_control), start=1):
                 entry.grid(row=0, column=column, sticky="ew", padx=3)
             for column, width in enumerate(widths):
@@ -5571,17 +5636,17 @@ def launch_gui(db_path=None):
                     ),
                 )
             except (ValueError, KeyError) as exc:
-                messagebox.showerror("Cannot save prescriptions set", str(exc), parent=dialog)
+                messagebox.showerror("Cannot save prescription set", str(exc), parent=dialog)
                 return
             dialog.destroy()
             selections.alpha_beta_text.pop(str(new_id), None)
             refresh_sets(prefer_id=new_id, enable_new=(record is None))
 
         ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right", padx=4)
-        ttk.Button(actions, text="Save prescriptions set", command=save_form).pack(
+        ttk.Button(actions, text="Save prescription set", command=save_form).pack(
             side="right", padx=4
         )
-        add_dialog_menu(dialog, (("Save prescriptions set", save_form),
+        add_dialog_menu(dialog, (("Save prescription set", save_form),
                                  ("Add prescription", add_row), ("Cancel", dialog.destroy)))
         menubar = dialog.nametowidget(dialog.cget("menu"))
 
@@ -5599,7 +5664,7 @@ def launch_gui(db_path=None):
         if focused.get() in dataset_cache:
             edit_dialog(store.get_set(int(focused.get())))
         else:
-            messagebox.showinfo("Edit", "Select a saved prescriptions set first.")
+            messagebox.showinfo("Edit", "Select a saved prescription set first.")
 
     def delete_selected():
         key = focused.get()
@@ -5607,8 +5672,8 @@ def launch_gui(db_path=None):
             return
         name = dataset_cache[key]["name"]
         if messagebox.askyesno(
-            "Delete prescriptions set",
-            f'Permanently delete prescriptions set "{name}" and all its prescriptions?',
+            "Delete prescription set",
+            f'Permanently delete prescription set "{name}" and all its prescriptions?',
             parent=root,
         ):
             store.delete_set(int(key))
@@ -5626,7 +5691,7 @@ def launch_gui(db_path=None):
             ]
             if not checked:
                 raise ValueError(
-                    "Select at least one prescriptions set before running optimization."
+                    "Select at least one prescription set before running optimization."
                 )
             method = next(
                 (key for key, label in method_labels.items() if label == var_method.get()),
@@ -5767,19 +5832,19 @@ def launch_gui(db_path=None):
     file_menu.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_current_plot)
     file_menu.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_current_plot)
     file_menu.add_command(label="Export results…", command=export_results)
-    file_menu.add_command(label="Complete report…", command=export_report)
+    file_menu.add_command(label="Export complete report…", command=export_report)
     file_menu.add_separator()
     file_menu.add_command(label="Exit", command=root.destroy)
     export_button = ttk.Button(result_toolbar, text="Export results…", command=export_results)
     export_button.pack(side="right", padx=(8, 0))
     set_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Prescriptions", menu=set_menu)
-    set_menu.add_command(label="New prescriptions set", accelerator="Ctrl+N", command=edit_dialog)
-    set_menu.add_command(label="Import prescriptions set…", accelerator="Ctrl+O", command=import_set_csv)
-    set_menu.add_command(label="Export prescriptions set…", command=export_set)
+    set_menu.add_command(label="New prescription set", accelerator="Ctrl+N", command=edit_dialog)
+    set_menu.add_command(label="Import prescription set…", accelerator="Ctrl+O", command=import_set_csv)
+    set_menu.add_command(label="Export prescription set…", command=export_set)
     set_menu.add_separator()
-    set_menu.add_command(label="Edit prescriptions set", command=edit_selected)
-    set_menu.add_command(label="Delete prescriptions set", command=delete_selected)
+    set_menu.add_command(label="Edit prescription set", command=edit_selected)
+    set_menu.add_command(label="Delete prescription set", command=delete_selected)
     set_menu.add_separator()
     set_menu.add_command(label="Select all sets", command=lambda: set_all_checks(True))
     set_menu.add_command(label="Clear all sets", command=lambda: set_all_checks(False))
@@ -5799,7 +5864,7 @@ def launch_gui(db_path=None):
     analysis_menu.add_command(label="Analysis…", command=open_analysis)
     analysis_menu.add_command(label="Apply reference EQD2",
                               command=lambda: visible_analysis_command("apply_reference"))
-    analysis_menu.add_command(label="Run robustness",
+    analysis_menu.add_command(label="Run robustness analysis",
                               command=lambda: visible_analysis_command("run_robustness"))
     view_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="View", menu=view_menu)
@@ -5876,7 +5941,7 @@ def main():
         "--dataset",
         choices=["prostate"],
         default="prostate",
-        help="built-in prescriptions set (prostate)",
+        help="built-in prescription set (prostate)",
     )
     parser.add_argument(
         "--csv",
@@ -5885,7 +5950,7 @@ def main():
         "prescriptions_set,alpha_beta,is_reference,local_control_pct",
     )
     parser.add_argument(
-        "--set", dest="set_name", type=str, help="batch-optimize a saved prescriptions set by name"
+        "--set", dest="set_name", type=str, help="batch-optimize a saved prescription set by name"
     )
     parser.add_argument(
         "--db", type=str, help="path to prescriptions database (default: user data folder)"
@@ -5915,7 +5980,7 @@ def main():
         )
         record = db.find_set(a.set_name)
         if record is None:
-            parser.error(f"No saved prescriptions set called {a.set_name!r} in the database.")
+            parser.error(f"No saved prescription set called {a.set_name!r} in the database.")
         data = record["prescriptions"]
         reference_record = record
         ab = record["alpha_beta"] if a.ab is None else a.ab

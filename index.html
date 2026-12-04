@@ -60,8 +60,8 @@
         <p>Download the package for Windows x64, macOS Apple silicon, macOS Intel, or Linux x64. Open the Windows executable directly. Extract the macOS or Linux archive before launching the app.</p>
         <ol>
           <li>Check a set in the <strong>Prescription sets</strong> sidebar. The first launch selects the built-in prostate set.</li>
-          <li>Open the set’s tab in <strong>Prescriptions</strong>. Check at least two rows in the <strong>Optimize</strong> column and enter a positive α/β for the set. Use <strong>Optimize all prescriptions</strong> above the list to check or clear all rows at once.</li>
-          <li>Choose the q interval, step, and minimization criterion in <strong>Optimization settings</strong>. The default interval is 0.01 to 50 Gy with a 0.001 Gy step.</li>
+          <li>Open the set’s tab in <strong>Prescriptions</strong>. Check at least two rows in the <strong>Include</strong> column and enter a positive α/β for the set. Use <strong>Include all prescriptions</strong> above the list to check or clear all rows at once.</li>
+          <li>Choose the q interval, step, and objective function in <strong>Optimization settings</strong>. The default interval is 0 to 50 Gy with a 0.001 Gy step.</li>
           <li>Click <strong>Run optimization</strong>. The app fits each checked set independently and opens <strong>Results</strong>.</li>
         </ol>
       </section>
@@ -82,15 +82,16 @@
       </section>
       <section id="plots">
         <h2>Save and print plots</h2>
-        <p>Display the plot in either window and choose <strong>File → Save plot…</strong> or <strong>File → Print plot…</strong>. For clinical results, select the <strong>Plot</strong> subtab first. Every plot shares the <strong>Type &amp; resolution</strong>, <strong>Titles &amp; axes</strong>, <strong>Typography</strong>, and <strong>Appearance</strong> tabs. The <strong>Plot-specific</strong> tab holds options for the active figure.</p>
+        <p>Display the plot in either window and choose <strong>File → Save plot…</strong> or <strong>File → Print plot…</strong>. For clinical results, select the <strong>Plot</strong> subtab first. Every plot shares the <strong>Output</strong>, <strong>Titles &amp; axes</strong>, <strong>Typography</strong>, and <strong>Appearance</strong> tabs. The <strong>Plot-specific</strong> tab holds options for the active figure.</p>
         <p>Select <strong>Preview…</strong> to inspect the figure, then save it as PDF, JPG, PNG, EPS, or SVG. For printing, confirm the plot settings to open the operating system’s print dialog. The app remembers output settings for each plot type. <strong>Factory defaults</strong> loads the original settings.</p>
-        <p>Use <strong>Appearance</strong> to set the legend position, data line and grid styles, series color, and marker size. The optimization profile keeps its legend clear of the marked minima at the usual axis scale. In the dispersion plot, the trend equations are part of the RD statistics box. Choose its position under <strong>Plot-specific → Stats location</strong>.</p>
+        <p>The default output is a cropped PDF from a 7 × 5.25 in figure at 600 ppi. The title is bold at 14 pt. Axis labels use regular weight at 13 pt, ticks use 10 pt, and the legend and statistics use 11 pt. Suggested filenames describe the selected plot, for example <code>RDAndLQEQD2VersusDosePerFraction.pdf</code>.</p>
+        <p>Use <strong>Appearance</strong> to set the legend position, data line and grid styles, series color, and marker size. The optimization profile keeps its legend clear of the marked minima at the usual axis scale. In the dispersion plot, the trend equations are part of the EQD2 summary box. Choose its position under <strong>Plot-specific → Statistics position</strong>.</p>
         <p>Use <strong>Edit → Standardize plots…</strong> to apply shared settings across all three plots. Fill in the fields you want to change and leave the others blank. Set title text, axis labels, and figure-specific options in the individual save or print dialog.</p>
       </section>
       <section id="export">
         <h2>Export data</h2>
-        <p>Choose <strong>File → Export results…</strong> in either window. Select CSV, Excel, TSV, JSON, or LaTeX, then choose the current set or all optimized sets. The optimization grid and robustness results are optional. Use <strong>Prescriptions → Export prescriptions set…</strong> for the checked rows in the viewed set. Choose CSV if you plan to import those rows again.</p>
-        <p><strong>File → Complete report…</strong> creates a Results section for the current set with calibration tables, plots, and recalculated robustness. The clinical plot shows recorded local control, the mean, and the linear fit and shaded cluster where available. Export to Word or PDF with embedded figures, or to a LaTeX subfolder containing the source and vector figures.</p>
+        <p>Choose <strong>File → Export results…</strong> in either window. Select CSV, Excel, TSV, JSON, or LaTeX, then choose the current set or all optimized sets. The optimization grid and robustness results are optional. Use <strong>Prescriptions → Export prescription set…</strong> for the checked rows in the viewed set. Choose CSV if you plan to import those rows again.</p>
+        <p><strong>File → Export complete report…</strong> creates a Results section for the current set with calibration tables, plots, and recalculated robustness. The clinical plot shows recorded local control, the mean, and the linear fit and shaded cluster where available. Export to Word or PDF with embedded figures, or to a LaTeX subfolder containing the source and vector figures.</p>
       </section>
       <section id="reference">
         <h2>Further reference</h2>

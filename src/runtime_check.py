@@ -267,7 +267,7 @@ def check_full_signed_profile(app, folder):
     assert ax.lines[0].get_xdata().min() == -50
     assert ax.lines[0].get_xdata().max() == 50
     app.export(result, folder / "nsclc-full-profile")
-    with (folder / "nsclc-full-profile" / "grid_results.csv").open(encoding="utf-8-sig") as stream:
+    with (folder / "nsclc-full-profile" / "OptimizationGridResults.csv").open(encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
     for row in rows:
         q_value = float(row["Dq_Gy"])
@@ -502,7 +502,7 @@ def check_prescription_model(app, folder):
     np.testing.assert_array_equal(with_outcomes["eqd2"], without_outcomes["eqd2"])
     assert with_outcomes["q"][with_outcomes["idx"]] == without_outcomes["q"][without_outcomes["idx"]]
     app.export(fit["result"], folder / "model-export")
-    with (folder / "model-export" / "optimal_schedules.csv").open(encoding="utf-8-sig") as fp:
+    with (folder / "model-export" / "OptimizedPrescriptionEQD2.csv").open(encoding="utf-8-sig") as fp:
         exported = list(csv.DictReader(fp))
     assert exported[-1]["local_control_pct"] == "100.0"
 
@@ -563,6 +563,14 @@ def check_plot_presentation(app, detail):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
+    factory = {"format": "PDF", "ppi": 600, "width_in": 7, "height_in": 5.25,
+               "tight_crop": True, "show_title": True, "title_font": 14, "axis_font": 13,
+               "tick_font": 10, "legend_font": 11, "summary_font": 11, "bold_title": True,
+               "bold_axis_labels": False}
+    for kind in app.PLOT_NAMES:
+        defaults = app.plot_output_defaults(kind)
+        assert {key: defaults[key] for key in factory} == factory
+
     full = detail["source_result"]
     boundary = app.analyze(1.5, 0, 1, 0.05, full["schedules"])
     curves = [{"name": "Full set", "result": full}, {"name": "Boundary case", "result": boundary}]
@@ -584,7 +592,7 @@ def check_plot_presentation(app, detail):
         assert entries[2 * index].startswith(curve["name"])
         assert sum(curve["name"] in entry for entry in entries) == 1
         statistics = entries[2 * index + 1]
-        assert "SSE min" in statistics and "SD bounds" in statistics
+        assert "Minimum sum of squared deviations" in statistics and "above minimum SD" in statistics
         assert f"{result['q'][minimum]:.4f} Gy" in statistics
 
     app.draw_range_plot(ax, {
@@ -628,7 +636,7 @@ def check_plot_presentation(app, detail):
         assert "subtitle" not in defaults and not ax.get_title()
         if kind == "dispersion":
             stats = [text.get_text() for text in ax.texts if text.get_gid() != "prescription-label"]
-            assert len(stats) == 1 and stats[0].startswith("RD statistics")
+            assert len(stats) == 1 and stats[0].startswith("EQD2 summary")
             assert r"$\alpha/\beta$" in stats[0] and r"$D_q$" in stats[0]
             assert all(rf"\mathrm{{{model}}}" in stats[0] for model in ("RD", "LQ"))
         else:
@@ -680,9 +688,9 @@ def check_dispersion_overlays(app, detail):
     from matplotlib.figure import Figure
 
     expected = {
-        "show_rd_trend": "RD linear trend",
-        "show_lq_trend": "LQ linear trend",
-        "show_reference": "Reference = 350.00 Gy",
+        "show_rd_trend": "RD linear fit",
+        "show_lq_trend": "LQ linear fit",
+        "show_reference": "Reference EQD2 = 350.00 Gy",
         "show_rd_mean": f"RD mean = {detail['models']['RD']['mean']:.2f} Gy",
         "show_lq_mean": f"LQ mean = {detail['models']['LQ']['mean']:.2f} Gy",
         "show_sd_band": r"RD mean $\pm$ SD",
@@ -691,7 +699,7 @@ def check_dispersion_overlays(app, detail):
     for option, removed in expected.items():
         ax = app.draw_dispersion_plot(fig, detail, reference=350, show_labels=False, **{option: False})
         legend = {text.get_text() for text in ax.get_legend().get_texts()}
-        assert legend == (set(expected.values()) - {removed}) | {"RD schedule EQD2", "LQ schedule EQD2"}
+        assert legend == (set(expected.values()) - {removed}) | {"RD EQD2", "LQ EQD2"}
         assert (ax.get_ylim()[1] >= 350) == (option != "show_reference")
         for model in ("RD", "LQ"):
             equation = rf"\mathrm{{{model}}}"
@@ -720,7 +728,7 @@ def check_dispersion_overlays(app, detail):
 
     clinical = detail["clinical"]
     for option, removed in zip(
-        app.CLINICAL_OVERLAYS, ("Observed mean", "Linear fit", "Prescription cluster"), strict=True
+        app.CLINICAL_OVERLAYS, ("Mean local tumor control", "Linear regression", "Prescription cluster"), strict=True
     ):
         app.draw_clinical_plot(fig, clinical, show_beta=True, show_interval=True, **{option: False})
         ax = fig.axes[0]
@@ -748,11 +756,10 @@ def check_complete_report(app, folder):
     tex = app.export_complete_report(detail, folder, "LaTeX")
     content = tex.read_text(encoding="utf-8")
     assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
-    assert {p.name for p in tex.parent.iterdir()} == {
-        "results.tex", "profile.pdf", "dispersion.pdf", "clinical.pdf",
-    }
-    assert all((tex.parent / name).read_bytes().startswith(b"%PDF")
-               for name in ("profile.pdf", "dispersion.pdf", "clinical.pdf"))
+    figures = {"RDEQD2SumOfSquaredDeviationsMinimizationProfile.pdf",
+               "RDAndLQEQD2VersusDosePerFraction.pdf", "ObservedLocalTumorControlVersusRDEQD2.pdf"}
+    assert {p.name for p in tex.parent.iterdir()} == figures | {"CompleteResultsReport.tex"}
+    assert all((tex.parent / name).read_bytes().startswith(b"%PDF") and name in content for name in figures)
     assert detail["robustness"] is None
 
 
@@ -840,8 +847,8 @@ def check_clinical_evaluation(app, folder):
         np.testing.assert_allclose([observed["rd_span"], observed["lq_span"], observed["lq_rd_span_ratio"]],
                                    expected, atol=1e-6)
     summary = dict(app.clinical_basic_summary(study))
-    assert summary["LQ EQD2 span"] == "49.85 Gy" and summary["LQ / RD EQD2 span"] == "6.6×"
-    assert summary["Cluster LQ EQD2 span"] == "44.75 Gy" and summary["Cluster LQ / RD EQD2 span"] == "21.5×"
+    assert summary["LQ EQD2 span"] == "49.85 Gy" and summary["LQ-to-RD EQD2 span ratio"] == "6.6×"
+    assert summary["Cluster LQ EQD2 span"] == "44.75 Gy" and summary["Cluster LQ-to-RD EQD2 span ratio"] == "21.5×"
     assert not any("area" in key.lower() for key in summary)
     study_fig = Figure()
     app.draw_clinical_plot(study_fig, study)
@@ -1249,7 +1256,7 @@ def check_gui(app, db_path, result):
                 assert menu_state("Run optimization") == "normal"
                 file_menu = root.nametowidget(menubar.entrycget("File", "menu"))
                 set_menu = root.nametowidget(menubar.entrycget("Prescriptions", "menu"))
-                for label in ("New prescriptions set", "Import prescriptions set…", "Export prescriptions set…"):
+                for label in ("New prescription set", "Import prescription set…", "Export prescription set…"):
                     menu, _index = menu_item(label)
                     assert menu is set_menu
                 assert not any(
@@ -1293,7 +1300,7 @@ def check_gui(app, db_path, result):
                 frame, prescriptions, ab_entry = view(app.PROSTATE_SET_NAME)
                 original_count = len(app.PROSTATE_SET["prescriptions"])
                 optimize_all = next(w for w in children(frame) if isinstance(w, ttk.Checkbutton)
-                                    and w.cget("text") == "Optimize all prescriptions")
+                                    and w.cget("text") == "Include all prescriptions")
                 assert optimize_all.instate(["selected", "!alternate"])
                 optimize_all.invoke()
                 assert optimize_all.instate(["!selected", "!alternate"])
@@ -1352,7 +1359,10 @@ def check_gui(app, db_path, result):
                 assert optimized_selector.get() == app.PROSTATE_SET_NAME
                 # A failed run must never leave the previous analysis enabled.
                 with patch.object(messagebox, "showerror") as invalid_input:
-                    root.setvar(step_entry.cget("textvariable"), "invalid")
+                    old_step = step_entry.get()
+                    step_entry.insert("end", "invalid")
+                    assert step_entry.get() == old_step
+                    root.setvar(step_entry.cget("textvariable"), "0")
                     optimize.invoke()
                     assert invalid_input.called
                 assert button("Analysis…").instate(["disabled"])
@@ -1476,15 +1486,15 @@ def check_gui(app, db_path, result):
                 previous_bytes = plot_preferences_path.read_bytes()
                 menu.invoke(index)
                 standardize = dialog("Standardize plots")
-                assert not any(w.cget("text") in ("Title", "Horizontal axis label", "Vertical axis label")
+                assert not any(w.cget("text") in ("Plot title", "X-axis label", "Y-axis label")
                                for w in children(standardize) if isinstance(w, ttk.Label))
-                assert any(w.cget("text") == "Show title" for w in children(standardize)
+                assert any(w.cget("text") == "Show plot title" for w in children(standardize)
                            if isinstance(w, ttk.Label))
                 button("Apply to all plots", standardize).invoke()
                 assert plot_preferences_path.read_bytes() == previous_bytes
 
-                button("Export prescriptions set…").invoke()
-                button("Export…", dialog("Export prescriptions set")).invoke()
+                button("Export prescription set…").invoke()
+                button("Export…", dialog("Export prescription set")).invoke()
                 imported = app.read_prescriptions_set_csv(export_path)
                 assert len(imported["prescriptions"]) == original_count - 1
                 assert imported["alpha_beta"] == 2.2
@@ -1520,8 +1530,8 @@ def check_gui(app, db_path, result):
                     if isinstance(child, tk.Toplevel):
                         child.destroy()
 
-                button("Edit prescriptions set").invoke()
-                editor = dialog("Edit prescriptions set")
+                button("Edit prescription set").invoke()
+                editor = dialog("Edit prescription set")
                 radios = [w for w in children(editor) if isinstance(w, ttk.Radiobutton)]
                 assert root.getvar(radios[0].cget("variable")) == "auto"
                 control_entries = [
@@ -1550,7 +1560,7 @@ def check_gui(app, db_path, result):
                 root.setvar(new_control.cget("textvariable"), "80.25")
                 root.setvar(control_entries[-1].cget("textvariable"), "53.25")
                 radios[-1].invoke()
-                button("Save prescriptions set", editor).invoke()
+                button("Save prescription set", editor).invoke()
                 saved = app.PrescriptionStore(db_path).find_set(app.PROSTATE_SET_NAME)
                 assert saved["reference_prescription"].schedule_key == app.PROSTATE_SET["prescriptions"][-1].schedule_key
                 assert any(p.local_control_pct == 80.25 for p in saved["prescriptions"])
@@ -1570,8 +1580,8 @@ def check_gui(app, db_path, result):
                 root.update()
                 clinical_widgets = list(children(root.nametowidget(clinical_tab)))
                 clinical_text = next(w for w in clinical_widgets if isinstance(w, tk.Text))
-                assert "Observed prescriptions: 6" in clinical_text.get("1.0", "end")
-                assert "Mean local control" in clinical_text.get("1.0", "end")
+                assert "Prescriptions with recorded local control: 6" in clinical_text.get("1.0", "end")
+                assert "Mean local tumor control" in clinical_text.get("1.0", "end")
                 assert "Beta distribution fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
@@ -1599,11 +1609,15 @@ def check_gui(app, db_path, result):
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — Clinical evaluation")
                 assert not save_path.exists()
-                assert output_field(output, "Title").get() == "Local tumor control versus RD EQD2"
-                assert float(output_field(output, "Width (inches)").get()) == 10
-                output_field(output, "File type").set("JPG")
-                output_field(output, "Resolution (PPI)").delete(0, "end")
-                output_field(output, "Resolution (PPI)").insert(0, "96")
+                assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
+                assert float(output_field(output, "Width (in)").get()) == 7
+                assert float(output_field(output, "Height (in)").get()) == 5.25
+                output_field(output, "File format").set("JPG")
+                resolution = output_field(output, "Raster resolution (ppi)")
+                resolution.delete(0, "end")
+                resolution.insert(0, "96")
+                resolution.insert("end", ".5")
+                assert resolution.get() == "96"
                 clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
                                      and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
                 assert len(clinical_overlays) == len(app.CLINICAL_OVERLAYS)
@@ -1615,21 +1629,23 @@ def check_gui(app, db_path, result):
                 assert not save_path.exists()
                 assert any(w.cget("image") for w in children(preview_dialog) if isinstance(w, ttk.Label))
                 button("Back to settings", preview_dialog).invoke()
-                assert output_field(output, "Resolution (PPI)").get() == "96"
+                assert output_field(output, "Raster resolution (ppi)").get() == "96"
                 button("Preview…", output).invoke()
-                button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
+                with patch.object(filedialog, "asksaveasfilename", return_value=str(save_path)) as save:
+                    button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
+                assert save.call_args.kwargs["initialfile"] == "ObservedLocalTumorControlVersusRDEQD2.jpg"
                 assert save_path.read_bytes().startswith(b"\xff\xd8")
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — Clinical evaluation")
-                assert output_field(output, "File type").get() == "JPG"
-                assert output_field(output, "Resolution (PPI)").get() == "96"
+                assert output_field(output, "File format").get() == "JPG"
+                assert output_field(output, "Raster resolution (ppi)").get() == "96"
                 clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
                                      and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
                 assert all(w.instate(["!selected"]) for w in clinical_overlays)
                 button("Factory defaults", output).invoke()
                 assert all(w.instate(["selected"]) for w in clinical_overlays)
-                assert output_field(output, "File type").get() == "PDF"
-                assert output_field(output, "Resolution (PPI)").get() == "300"
+                assert output_field(output, "File format").get() == "PDF"
+                assert output_field(output, "Raster resolution (ppi)").get() == "600"
                 button("Cancel", output).invoke()
 
                 def inspect_print(parent, path, title):
@@ -1688,7 +1704,7 @@ def check_gui(app, db_path, result):
                 assert all(not widget.get() for widget in children(standardize)
                            if isinstance(widget, (ttk.Entry, ttk.Combobox)))
                 output_field(standardize, "Font family").set("DejaVu Serif")
-                output_field(standardize, "Title font (pt)").insert(0, "14")
+                output_field(standardize, "Title font size (pt)").insert(0, "14")
                 output_field(standardize, "Show grid").set("No")
                 output_field(standardize, "Legend position").set("center right")
                 button("Apply to all plots", standardize).invoke()
@@ -1701,9 +1717,11 @@ def check_gui(app, db_path, result):
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — EQD2 dispersion")
                 assert output_field(output, "Font family").get() == "DejaVu Serif"
-                assert float(output_field(output, "Title font (pt)").get()) == 14
-                assert output_field(output, "Legend position").get() == "center right"
-                assert tuple(output_field(output, "Stats location").cget("values")) == app.PLOT_POSITIONS
+                assert float(output_field(output, "Title font size (pt)").get()) == 14
+                assert output_field(output, "Legend position").get() == "Center right"
+                assert tuple(output_field(output, "Statistics position").cget("values")) == tuple(
+                    position.capitalize() for position in app.PLOT_POSITIONS
+                )
                 button("Cancel", output).invoke()
 
                 analysis_tabs.select(clinical_tab)
@@ -1715,10 +1733,10 @@ def check_gui(app, db_path, result):
                 root.update()
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — Clinical evaluation")
-                assert output_field(output, "File type").get() == "JPG"
-                assert float(output_field(output, "Title font (pt)").get()) == 14
-                output_field(output, "Title font (pt)").delete(0, "end")
-                output_field(output, "Title font (pt)").insert(0, "15")
+                assert output_field(output, "File format").get() == "JPG"
+                assert float(output_field(output, "Title font size (pt)").get()) == 14
+                output_field(output, "Title font size (pt)").delete(0, "end")
+                output_field(output, "Title font size (pt)").insert(0, "15")
                 filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
                 button("Preview…", output).invoke()
                 button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
@@ -1726,7 +1744,7 @@ def check_gui(app, db_path, result):
                 menu, index = menu_item(app.STANDARD_PLOT_ACTION, analysis)
                 menu.invoke(index)
                 standardize = dialog("Standardize plots")
-                assert output_field(standardize, "Title font (pt)").get() == ""
+                assert output_field(standardize, "Title font size (pt)").get() == ""
                 output_field(standardize, "Bold title").set("Yes")
                 button("Apply to all plots", standardize).invoke()
                 preferences = app._plot_preferences(plot_preferences_path)
@@ -1765,7 +1783,7 @@ def check_gui(app, db_path, result):
                                for w in children(table_dialog))
                     assert not any("plot" in str(w.cget("text")).lower() for w in children(table_dialog)
                                    if isinstance(w, ttk.Checkbutton))
-                    button("Complete report…", table_dialog).invoke()
+                    button("Export complete report…", table_dialog).invoke()
                     report_dialog = dialog("Complete report")
                     formats = next(w for w in children(report_dialog) if isinstance(w, ttk.Combobox))
                     assert tuple(formats.cget("values")) == ("Word", "PDF", "LaTeX")
@@ -1773,12 +1791,12 @@ def check_gui(app, db_path, result):
                 analysis.destroy()
 
                 # Reopening restores the explicit choice; returning to automatic uses 78 Gy.
-                button("Edit prescriptions set").invoke()
-                editor = dialog("Edit prescriptions set")
+                button("Edit prescription set").invoke()
+                editor = dialog("Edit prescription set")
                 radios = [w for w in children(editor) if isinstance(w, ttk.Radiobutton)]
                 assert root.getvar(radios[0].cget("variable")) == str(radios[-1].cget("value"))
                 radios[0].invoke()
-                button("Save prescriptions set", editor).invoke()
+                button("Save prescription set", editor).invoke()
                 optimize.invoke()
                 button("Analysis…").invoke()
                 analysis = dialog("RD EQD2 — Detailed analysis")
@@ -1789,14 +1807,14 @@ def check_gui(app, db_path, result):
                 )
                 assert float(reference_entry.get()) == 78
                 analysis.destroy()
-                button("New prescriptions set").invoke()
-                editor = dialog("New prescriptions set")
+                button("New prescription set").invoke()
+                editor = dialog("New prescription set")
                 entries = [w for w in children(editor) if isinstance(w, tk.Entry)]
                 values = ["New observed set", "1.5", "A", "50", "25", "0", "B", "27", "3", "100"]
                 assert len(entries) == len(values)
                 for entry, value in zip(entries, values, strict=True):
                     root.setvar(entry.cget("textvariable"), value)
-                button("Save prescriptions set", editor).invoke()
+                button("Save prescription set", editor).invoke()
                 assert [p.local_control_pct for p in app.PrescriptionStore(db_path).find_set(
                     "New observed set")["prescriptions"]] == [0, 100]
                 if failures:
@@ -1854,6 +1872,7 @@ def run_checks(report_path, include_gui=True):
                 1.5, app.DEFAULT_Q_START, app.DEFAULT_Q_END, app.DEFAULT_Q_STEP,
                 app.PROSTATE_SET["prescriptions"],
             )
+            assert result["q"][0] == 0
             i = result["idx"]
             # Expected calibration for the ten-prescription prostate set.
             np.testing.assert_allclose(result["q"][i], 3.4832728, atol=2e-5, rtol=0)
@@ -1928,7 +1947,7 @@ def run_checks(report_path, include_gui=True):
             check_calculation_progress(app)
             passed("Calculation progress, cancellation, numerical equivalence and atomic results")
             check_clinical_evaluation(app, folder)
-            passed("Observed local control storage, CSV round trip, clustering, beta fit and plot")
+            passed("Observed local tumor control storage, CSV round trip, clustering, beta fit and plot")
             custom = store.save_set(
                 "Verification — custom", 1.5, [("Reference", 78, 39), ("SBRT", 38, 4)]
             )
@@ -2063,7 +2082,7 @@ def run_checks(report_path, include_gui=True):
             )
             assert len(selected["sets"]) == 2
             app.export(selected, folder / "multiple")
-            passed("Independent prescriptions sets with combined export")
+            passed("Independent prescription sets with combined export")
 
             preferences = folder / "plot_settings.json"
             app.write_plot_settings(preferences, {"title": "Verification", "width_in": 9.0})
