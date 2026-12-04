@@ -636,9 +636,16 @@ def check_plot_presentation(app, detail):
         assert "subtitle" not in defaults and not ax.get_title()
         if kind == "dispersion":
             stats = [text.get_text() for text in ax.texts if text.get_gid() != "prescription-label"]
-            assert len(stats) == 1 and stats[0].startswith("EQD2 summary")
-            assert r"$\alpha/\beta$" in stats[0] and r"$D_q$" in stats[0]
-            assert all(rf"\mathrm{{{model}}}" in stats[0] for model in ("RD", "LQ"))
+            assert len(stats) == 1
+            lines = stats[0].splitlines()
+            assert len(lines) == 6
+            for offset, model in ((0, "RD"), (3, "LQ")):
+                data_stats = detail["models"][model]
+                assert lines[offset] == f"{model} SD: {data_stats['SD']:.2f} Gy"
+                assert lines[offset + 1] == (
+                    f"{model} 95% CI: {data_stats['CI95_lower']:.2f}–{data_stats['CI95_upper']:.2f} Gy"
+                )
+                assert rf"\mathrm{{{model}}}" in lines[offset + 2]
         else:
             # A compact export can show the full beta interval, summary, and a large legend font.
             fig.set_size_inches(3, 2.5)
@@ -701,13 +708,15 @@ def check_dispersion_overlays(app, detail):
         legend = {text.get_text() for text in ax.get_legend().get_texts()}
         assert legend == (set(expected.values()) - {removed}) | {"RD EQD2", "LQ EQD2"}
         assert (ax.get_ylim()[1] >= 350) == (option != "show_reference")
-        for model in ("RD", "LQ"):
-            equation = rf"\mathrm{{{model}}}"
-            assert any(equation in text.get_text() for text in ax.texts) == (
-                option != f"show_{model.lower()}_trend"
-            )
+        assert all(rf"\mathrm{{{model}}}" in ax.texts[0].get_text() for model in ("RD", "LQ"))
     ax = app.draw_dispersion_plot(fig, detail, show_trend_equations=False)
     assert len(ax.lines) == 4 and all("\\mathrm{EQD2}" not in text.get_text() for text in ax.texts)
+    for show_lq, labels in ((False, ["RD"]), (True, ["RD", "LQ"])):
+        ax = app.draw_dispersion_plot(fig, detail, show_lq=show_lq, show_ci=False,
+                                      show_labels=False, show_trend_equations=False)
+        assert ax.texts[0].get_text().splitlines() == [
+            f"{model} SD: {detail['models'][model]['SD']:.2f} Gy" for model in labels
+        ]
 
     scaled = [app.Prescription(row.name, row.total_gy / 10, row.fractions)
               for row in app.PROSTATE_SET["prescriptions"]]
@@ -1125,6 +1134,7 @@ def check_progress_dialog(app, root):
 
 
 def check_gui(app, db_path, result):
+    import time
     import tkinter as tk
     import traceback
     from tkinter import filedialog, messagebox, ttk
@@ -1606,8 +1616,23 @@ def check_gui(app, db_path, result):
                                 if isinstance(w, (ttk.Entry, ttk.Combobox))
                                 and w.grid_info()["row"] == caption.grid_info()["row"])
 
+                def preview_image(output, previous=""):
+                    pane = next(w for w in children(output)
+                                if isinstance(w, ttk.LabelFrame) and w.cget("text") == "Preview")
+                    canvas = next(w for w in pane.winfo_children() if isinstance(w, tk.Canvas))
+                    image_id = next(i for i in canvas.find_all() if canvas.type(i) == "image")
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        root.update()
+                        image = canvas.itemcget(image_id, "image")
+                        if image and image != previous:
+                            return image
+                        time.sleep(0.01)
+                    raise AssertionError("Plot settings preview did not refresh")
+
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — Clinical evaluation")
+                initial_preview = preview_image(output)
                 assert not save_path.exists()
                 assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
                 assert float(output_field(output, "Width (in)").get()) == 7
@@ -1624,15 +1649,14 @@ def check_gui(app, db_path, result):
                 for control in clinical_overlays:
                     assert control.instate(["selected"])
                     control.invoke()
-                button("Preview…", output).invoke()
-                preview_dialog = dialog("Plot preview — Clinical evaluation")
+                updated_preview = preview_image(output, initial_preview)
                 assert not save_path.exists()
-                assert any(w.cget("image") for w in children(preview_dialog) if isinstance(w, ttk.Label))
-                button("Back to settings", preview_dialog).invoke()
+                with patch.object(filedialog, "asksaveasfilename", return_value=""):
+                    button("Save plot…", output).invoke()
+                assert output.winfo_exists() and preview_image(output) == updated_preview
                 assert output_field(output, "Raster resolution (ppi)").get() == "96"
-                button("Preview…", output).invoke()
                 with patch.object(filedialog, "asksaveasfilename", return_value=str(save_path)) as save:
-                    button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
+                    button("Save plot…", output).invoke()
                 assert save.call_args.kwargs["initialfile"] == "ObservedLocalTumorControlVersusRDEQD2.jpg"
                 assert save_path.read_bytes().startswith(b"\xff\xd8")
                 button("Save plot…", analysis).invoke()
@@ -1654,8 +1678,10 @@ def check_gui(app, db_path, result):
 
                 with patch.object(app, "open_system_print_dialog", side_effect=inspect_print) as printer:
                     button("Print plot…", analysis).invoke()
+                    print_settings = dialog("Print plot — Clinical evaluation")
+                    preview_image(print_settings)
                     assert not printer.called
-                    button("Print plot…", dialog("Print plot — Clinical evaluation")).invoke()
+                    button("Print plot…", print_settings).invoke()
                     assert printer.call_count == 1
 
                 dispersion_tab = next(page for page in analysis_tabs.tabs()
@@ -1664,6 +1690,7 @@ def check_gui(app, db_path, result):
                 root.update()
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — EQD2 dispersion")
+                initial_preview = preview_image(output)
 
                 def overlay_controls(dialog_window):
                     return [w for w in children(dialog_window) if isinstance(w, ttk.Checkbutton)
@@ -1687,8 +1714,8 @@ def check_gui(app, db_path, result):
                     return ax
 
                 with patch.object(app, "draw_dispersion_plot", side_effect=verify_dispersion):
-                    button("Preview…", output).invoke()
-                    button("Save plot…", dialog("Plot preview — EQD2 dispersion")).invoke()
+                    preview_image(output, initial_preview)
+                    button("Save plot…", output).invoke()
                 assert len(rendered) == 2 and dispersion_path.read_bytes().startswith(b"%PDF")
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — EQD2 dispersion")
@@ -1738,8 +1765,7 @@ def check_gui(app, db_path, result):
                 output_field(output, "Title font size (pt)").delete(0, "end")
                 output_field(output, "Title font size (pt)").insert(0, "15")
                 filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
-                button("Preview…", output).invoke()
-                button("Save plot…", dialog("Plot preview — Clinical evaluation")).invoke()
+                button("Save plot…", output).invoke()
                 assert app._plot_preferences(plot_preferences_path)["clinical"]["title_font"] == 15
                 menu, index = menu_item(app.STANDARD_PLOT_ACTION, analysis)
                 menu.invoke(index)
@@ -1751,6 +1777,52 @@ def check_gui(app, db_path, result):
                 assert all(prefs["bold_title"] for prefs in preferences.values())
                 assert preferences["clinical"]["title_font"] == 15
                 assert preferences["profile"]["title_font"] == preferences["dispersion"]["title_font"] == 14
+
+                preferences["dispersion"].update(title="Dispersion title", y_min=10)
+                preferences["profile"]["y_max"] = 150
+                app._write_plot_preferences(plot_preferences_path, preferences)
+                button("Save plot…", analysis).invoke()
+                output = dialog("Save plot — Clinical evaluation")
+                output_field(output, "File format").set("PDF")
+                for label, value in (("Width (in)", "6"), ("Plot title", "Clinical title")):
+                    field = output_field(output, label)
+                    field.delete(0, "end")
+                    field.insert(0, value)
+                button("Apply to all plots", output).invoke()
+                assert output.winfo_exists() and output.grab_current() == output
+                assert output_field(output, "Plot title").get() == "Clinical title"
+                applied = app._plot_preferences(plot_preferences_path)
+                for kind, prefs in applied.items():
+                    assert prefs["format"] == "PDF" and prefs["width_in"] == 6
+                    assert prefs["title_font"] == 15 and not prefs["show_grid"]
+                    assert prefs["y_min"] == prefs["y_max"] == ""
+                    assert {key: value for key, value in prefs.items()
+                            if key not in app._common_plot_settings()} == {
+                        key: value for key, value in preferences[kind].items()
+                        if key not in app._common_plot_settings()
+                    }
+                shared_path = Path(db_path).with_name("shared-settings.pdf")
+                with patch.object(filedialog, "asksaveasfilename", return_value=str(shared_path)):
+                    button("Save plot…", output).invoke()
+                assert shared_path.read_bytes().startswith(b"%PDF")
+                applied = app._plot_preferences(plot_preferences_path)
+                assert applied["clinical"]["format"] == "PDF"
+                assert applied["clinical"]["title"] == "Clinical title"
+
+                applied["profile"]["format"] = "SVG"
+                app._write_plot_preferences(plot_preferences_path, applied)
+                button("Print plot…", analysis).invoke()
+                output = dialog("Print plot — Clinical evaluation")
+                field = output_field(output, "Raster resolution (ppi)")
+                field.delete(0, "end")
+                field.insert(0, "144")
+                button("Apply to all plots", output).invoke()
+                assert output.winfo_exists()
+                button("Cancel", output).invoke()
+                applied = app._plot_preferences(plot_preferences_path)
+                assert all(prefs["ppi"] == 144 for prefs in applied.values())
+                assert applied["profile"]["format"] == "SVG"
+
                 table_tab = next(
                     page for page in analysis_tabs.tabs()
                     if analysis_tabs.tab(page, "text") == "Prescription values"
