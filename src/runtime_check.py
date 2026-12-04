@@ -992,6 +992,7 @@ def check_calculation_progress(app):
 
 
 def check_progress_dialog(app, root):
+    import gc
     import threading
     import time
     import tkinter as tk
@@ -999,6 +1000,7 @@ def check_progress_dialog(app, root):
     from unittest.mock import patch
 
     main_thread = threading.get_ident()
+    automatic_collection = gc.isenabled()
     previous_close = root.protocol("WM_DELETE_WINDOW")
     errors = []
 
@@ -1031,6 +1033,7 @@ def check_progress_dialog(app, root):
                 return app.run_with_progress(parent, title, work)
         finally:
             assert destroyed and not any(disabled.values()) and not errors, errors
+            assert gc.isenabled() == automatic_collection
 
     focus = ttk.Entry(root)
     focus.place(x=0, y=0)
@@ -1048,6 +1051,7 @@ def check_progress_dialog(app, root):
 
     def work(report):
         worker_ids.append(threading.get_ident())
+        assert not gc.isenabled()
         report(.42, "Evaluating test prescriptions")
         if not gate.wait(5):
             raise AssertionError("The modal dialog blocked the Tk event loop")

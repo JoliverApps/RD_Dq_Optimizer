@@ -3982,6 +3982,7 @@ def run_with_progress(parent, title, work):
     ``work(report)`` must not access Tk or mutate displayed results. The result is
     returned only after successful completion; callers commit it on the Tk thread.
     """
+    import gc
     import threading
     import tkinter as tk
     from tkinter import ttk
@@ -4067,6 +4068,8 @@ def run_with_progress(parent, title, work):
             if child is not dialog:
                 yield from windows(child)
 
+    worker = threading.Thread(target=calculate, daemon=True, name="RD calculation")
+    restore_gc = False
     try:
         dialog.update_idletasks()
         x = max(0, owner.winfo_rootx() + (owner.winfo_width() - dialog.winfo_width()) // 2)
@@ -4086,12 +4089,22 @@ def run_with_progress(parent, title, work):
         dialog.wait_visibility()
         dialog.grab_set()
         cancel_button.focus_set()
-        threading.Thread(target=calculate, daemon=True, name="RD calculation").start()
+        # Automatic collection on the worker can finalize stale Tk objects
+        # while the GUI thread waits for it to start or finish.
+        restore_gc = gc.isenabled()
+        gc.disable()
+        worker.start()
         timer = dialog.after(0, poll)
         parent.wait_variable(complete)
     finally:
         if not finished.is_set():
             cancelled.set()
+        try:
+            if worker.ident is not None:
+                worker.join()
+        finally:
+            if restore_gc:
+                gc.enable()
         if timer is not None:
             try:
                 dialog.after_cancel(timer)
