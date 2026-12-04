@@ -88,9 +88,20 @@ def clean(configuration):
 
 def self_test(command, report):
     report.parent.mkdir(parents=True, exist_ok=True)
-    # Remove a previous report so a failed process cannot leave a false pass.
+    # Report diagnostics from this attempt only.
+    log = report.with_suffix(".log")
     report.unlink(missing_ok=True)
-    run([*command, "--self-test", report], timeout=240)
+    log.unlink(missing_ok=True)
+    try:
+        run([*command, "--self-test", report], timeout=240)
+    except subprocess.SubprocessError:
+        if log.is_file():
+            print(log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr, flush=True)
+        else:
+            print("The self-test did not open its Python log.", file=sys.stderr, flush=True)
+        if report.is_file():
+            print(report.read_text(encoding="utf-8"), file=sys.stderr, flush=True)
+        raise
     payload = json.loads(report.read_text(encoding="utf-8"))
     if payload.get("status") != "passed" or payload.get("gui") != "passed":
         raise RuntimeError("Runtime self-test did not pass. See " + str(report))
