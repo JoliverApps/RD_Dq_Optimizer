@@ -2862,7 +2862,7 @@ CLINICAL_OVERLAYS = {
 def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, reference=None,
                          show_summary=True, style=None, *, show_rd_trend=True, show_lq_trend=True,
                          show_reference=True, show_rd_mean=True, show_lq_mean=True, show_sd_band=True,
-                         show_trend_equations=None):
+                         show_trend_equations=True):
     """Plot prescription EQD2 values and fitted trends against dose per fraction."""
     from matplotlib.ticker import MaxNLocator, MultipleLocator
 
@@ -2955,27 +2955,6 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     ax.xaxis.set_label_coords(0.5, -0.10)
     ax.tick_params(axis="both", labelsize=10)
     fig.suptitle(style["title"], y=0.98)
-    lines = [
-        "EQD2 summary",
-        rf"$\alpha/\beta$ = {a['alpha_beta']:g} Gy",
-        rf"$D_q$ = {a['D_q']:.4f} Gy",
-        f"Prescriptions (N) = {stats['N']}",
-        f"Mean RD EQD2 = {stats['mean']:.2f} Gy",
-        f"Sample SD of RD EQD2 = {stats['SD']:.2f} Gy",
-    ]
-    if show_ci:
-        lines.append(f"95% CI for the RD mean\n{stats['CI95_lower']:.2f}–{stats['CI95_upper']:.2f} Gy")
-    for model, enabled in (("RD", show_rd_trend), ("LQ", show_lq and show_lq_trend)):
-        if not (show_summary and enabled) or show_trend_equations is False:
-            continue
-        s = a["models"][model]
-        if s["slope"] is None:
-            lines.append(f"{model} trend undefined\n(identical fraction doses)")
-        else:
-            sign = "+" if s["slope"] >= 0 else "-"
-            lines.append(
-                rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}} = {s['intercept']:.4f} {sign} {abs(s['slope']):.4f}\,d$"
-            )
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles, strict=True))
     order = [
@@ -3009,6 +2988,18 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
             points += [(f"{p['D_Gy']:g}/{p['n']}", x, y, orange)
                        for p, x, y in zip(rows, d, lq, strict=True)]
         if show_summary:
+            lines = []
+            for model in ("RD", "LQ") if show_lq else ("RD",):
+                summary = a["models"][model]
+                lines.append(f"{model} SD: {summary['SD']:.2f} Gy")
+                if show_ci:
+                    lines.append(f"{model} 95% CI: {summary['CI95_lower']:.2f}–{summary['CI95_upper']:.2f} Gy")
+                slope = summary["slope"]
+                if show_trend_equations and slope is not None:
+                    sign = "+" if slope >= 0 else "-"
+                    lines.append(
+                        rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}} = {summary['intercept']:.4f} {sign} {abs(slope):.4f}\,d$"
+                    )
             _place_dispersion_stats(ax, "\n".join(lines), [(x, y) for _, x, y, _ in points], legend, style)
         if show_labels:
             _label_plot_points(ax, points)
@@ -3448,7 +3439,7 @@ PLOT_SPECIFIC_FIELDS = {
                 ("show_minimum", "Show minimum markers"), ("bounds_color", "Profile bounds color (optional)"),
                 ("bounds_width", "Profile bounds line width (pt)"), ("bounds_alpha", "Profile band opacity")],
     "dispersion": [("show_labels", "Show prescription labels"), ("show_lq", "Show LQ EQD2"),
-                   ("show_ci", "Show 95% confidence interval for the RD mean"), ("stats_location", "Statistics position"),
+                   ("show_ci", "Show 95% confidence intervals"), ("stats_location", "Statistics position"),
                    *DISPERSION_OVERLAYS.items()],
     "clinical": [("show_labels", "Show prescription labels"), *CLINICAL_OVERLAYS.items(),
                  ("show_beta", "Show fitted beta mean"),
@@ -3616,6 +3607,8 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
+    from PIL import Image, ImageTk
+
     defaults = plot_output_defaults(kind, data, display)
     saved = _plot_preferences(settings_path).get(kind, {})
     try:
@@ -3625,14 +3618,24 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     dialog = tk.Toplevel(parent)
     action = "Print plot" if printing else "Save plot"
     dialog.title(f"{action} — {PLOT_NAMES[kind]}")
-    dialog.geometry("670x530")
-    dialog.minsize(555, 350)
+    screen_width = dialog.winfo_screenwidth()
+    screen_height = dialog.winfo_screenheight()
+    dialog.geometry(f"{min(1180, screen_width - 48)}x{min(650, screen_height - 96)}")
+    dialog.minsize(min(795, screen_width - 48), min(375, screen_height - 96))
     dialog.transient(parent)
     dialog.grab_set()
     wrapper = ttk.Frame(dialog, padding=12)
     wrapper.pack(fill="both", expand=True)
-    notebook = ttk.Notebook(wrapper)
-    notebook.pack(fill="both", expand=True)
+    panes = ttk.Panedwindow(wrapper, orient="horizontal")
+    panes.pack(fill="both", expand=True)
+    notebook = ttk.Notebook(panes, width=475)
+    panes.add(notebook, weight=0)
+    preview = ttk.LabelFrame(panes, text="Preview", padding=6)
+    panes.add(preview, weight=1)
+    canvas = tk.Canvas(preview, width=1, height=1, background="white", highlightthickness=0)
+    canvas.pack(fill="both", expand=True)
+    picture = canvas.create_image(0, 0)
+    status = canvas.create_text(0, 0, justify="center")
     settings_vars = {
         key: tk.BooleanVar(dialog, value=value) if isinstance(value, bool)
         else tk.StringVar(dialog, value=_plot_field_text(key, value))
@@ -3641,6 +3644,55 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
 
     _plot_settings_tabs(notebook, settings_vars, kind=kind, printing=printing)
     keep_saved_fields = True
+    preview_job = None
+    preview_photo = None
+
+    def current_settings():
+        return _plot_output_style({key: var.get() for key, var in settings_vars.items()}, defaults)
+
+    def refresh_preview():
+        nonlocal preview_job, preview_photo
+        preview_job = None
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if min(width, height) <= 16:
+            return
+        for item in (picture, status):
+            canvas.coords(item, width / 2, height / 2)
+        try:
+            settings = current_settings()
+            size = (width - 16, height - 16)
+            # Fit the on-screen render to the pane. Exports use the selected resolution.
+            ppi = math.ceil(min(150, size[0] / settings["width_in"], size[1] / settings["height_in"]))
+            with tempfile.TemporaryDirectory(prefix="rd-preview-") as folder:
+                path = Path(folder) / "plot.png"
+                _render_plot_output(kind, data, display, dict(settings, ppi=ppi), path)
+                with Image.open(path) as image:
+                    image.thumbnail(size, Image.Resampling.LANCZOS)
+                    preview_photo = ImageTk.PhotoImage(image, master=dialog)
+        except Exception as exc:
+            preview_photo = None
+            canvas.itemconfigure(picture, image="")
+            canvas.itemconfigure(status, text=str(exc), width=width - 16)
+        else:
+            canvas.itemconfigure(status, text="")
+            canvas.itemconfigure(picture, image=preview_photo)
+
+    def schedule_preview(*_args):
+        nonlocal preview_job
+        if preview_job is not None:
+            dialog.after_cancel(preview_job)
+        preview_job = dialog.after(75, refresh_preview)
+
+    def stop_preview(event):
+        if event.widget is dialog:
+            if preview_job is not None:
+                dialog.after_cancel(preview_job)
+            for var, trace in preview_traces:
+                var.trace_remove("write", trace)
+
+    preview_traces = [(var, var.trace_add("write", schedule_preview)) for var in settings_vars.values()]
+    canvas.bind("<Configure>", schedule_preview)
+    dialog.bind("<Destroy>", stop_preview)
 
     def restore_defaults():
         nonlocal keep_saved_fields
@@ -3660,70 +3712,29 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
                 messagebox.showwarning("Plot settings", str(exc), parent=dialog)
         dialog.destroy()
 
-    def preview_plot(settings, image):
-        from PIL import ImageTk
-
-        preview = tk.Toplevel(dialog)
-        preview.title(f"Plot preview — {PLOT_NAMES[kind]}")
-        preview.transient(dialog)
-        preview.resizable(False, False)
-        panel = ttk.Frame(preview, padding=12)
-        panel.pack()
-        picture = ImageTk.PhotoImage(image, master=preview)
-        image_label = ttk.Label(panel, image=picture)
-        image_label.image = picture
-        image_label.pack()
-        preview.grab_set()
-
-        def back_to_settings(*_args):
-            preview.destroy()
-            dialog.grab_set()
-            dialog.focus_set()
-
-        def save_plot():
+    def submit():
+        try:
+            settings = current_settings()
+            if printing:
+                with tempfile.TemporaryDirectory(prefix="rd-plot-") as folder:
+                    path = Path(folder) / "plot.png"
+                    _render_plot_output(kind, data, display, settings, path)
+                    open_system_print_dialog(dialog, path, PLOT_NAMES[kind])
+                finish(settings)
+                return
             fmt = settings["format"]
             suffix = IMAGE_FORMATS[fmt]
             path = filedialog.asksaveasfilename(
-                parent=preview, title="Save plot", defaultextension=suffix,
+                parent=dialog, title="Save plot", defaultextension=suffix,
                 initialfile=_plot_filename(kind, data, suffix, show_lq=settings.get("show_lq", True)),
                 filetypes=[(fmt, "*" + suffix)],
             )
             if not path:
                 return
             path = Path(path)
-            try:
-                if path.suffix.casefold() != suffix:
-                    raise ValueError(f"Use a {suffix} filename for {fmt}.")
-                _render_plot_output(kind, data, display, settings, path)
-                finish(settings)
-            except Exception as exc:
-                messagebox.showerror("Save plot", str(exc), parent=preview)
-
-        actions = ttk.Frame(panel)
-        actions.pack(fill="x", pady=(12, 0))
-        ttk.Button(actions, text="Back to settings", command=back_to_settings).pack(side="left")
-        ttk.Button(actions, text="Save plot…", command=save_plot).pack(side="right")
-        add_dialog_menu(preview, (("Save plot…", save_plot), ("Back to settings", back_to_settings)))
-        preview.protocol("WM_DELETE_WINDOW", back_to_settings)
-        preview.bind("<Escape>", back_to_settings)
-
-    def submit():
-        from PIL import Image
-
-        try:
-            settings = _plot_output_style({k: var.get() for k, var in settings_vars.items()}, defaults)
-            with tempfile.TemporaryDirectory(prefix="rd-plot-") as folder:
-                path = Path(folder) / "plot.png"
-                _render_plot_output(kind, data, display, settings if printing else dict(settings, ppi=100), path)
-                if printing:
-                    open_system_print_dialog(dialog, path, PLOT_NAMES[kind])
-                else:
-                    with Image.open(path) as image:
-                        image.thumbnail((min(1050, dialog.winfo_screenwidth() - 80),
-                                         min(730, dialog.winfo_screenheight() - 160)),
-                                        Image.Resampling.LANCZOS)
-                        preview_plot(settings, image)
-                    return
+            if path.suffix.casefold() != suffix:
+                raise ValueError(f"Use a {suffix} filename for {fmt}.")
+            _render_plot_output(kind, data, display, settings, path)
             finish(settings)
         except Exception as exc:
             messagebox.showerror(action, str(exc), parent=dialog)
@@ -3732,7 +3743,7 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     foot.pack(fill="x", pady=(12, 0))
     ttk.Button(foot, text="Factory defaults", command=restore_defaults).pack(side="left")
     ttk.Button(foot, text="Cancel", command=dialog.destroy).pack(side="right")
-    next_action = "Print plot…" if printing else "Preview…"
+    next_action = "Print plot…" if printing else "Save plot…"
     ttk.Button(foot, text=next_action, command=submit).pack(side="right", padx=8)
     add_dialog_menu(dialog, ((next_action, submit), ("Factory defaults", restore_defaults),
                              ("Cancel", dialog.destroy)))
@@ -4193,7 +4204,7 @@ def configure_desktop_style(root):
               foreground=[("selected", "#007b74"), ("disabled", "#8994a4")])
 
 
-PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion prescription labels", "95% CI for the RD mean",
+PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion prescription labels", "95% confidence intervals",
                      "Fitted beta mean", "95% fitted beta interval", "Clinical prescription labels")
 
 
@@ -4313,7 +4324,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     for label, var in [
         ("Show LQ EQD2", show_lq),
         ("Prescription labels", show_labels),
-        ("95% CI for the RD mean", show_ci),
+        ("95% confidence intervals", show_ci),
     ]:
         control = ttk.Checkbutton(options_bar, text=label, variable=var, command=redraw)
         control.pack(side="left", padx=5)
