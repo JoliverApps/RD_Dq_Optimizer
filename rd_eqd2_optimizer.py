@@ -3488,8 +3488,7 @@ def _common_plot_settings():
 
 def _standardize_plot_preferences(path, fields):
     common = _common_plot_settings()
-    changes = {key: value for key, value in fields.items()
-               if key in common and value is not None and str(value).strip()}
+    changes = {key: value for key, value in fields.items() if key in common}
     if not changes:
         return
     preferences = _plot_preferences(path)
@@ -3502,6 +3501,7 @@ def _standardize_plot_preferences(path, fields):
             raise ValueError(f"{label}: {exc}") from exc
         preferences[kind] = {**saved, **{key: validated[key] for key in changes}}
     _write_plot_preferences(path, preferences)
+    return preferences
 
 
 def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), printing=False):
@@ -3568,10 +3568,11 @@ def standardize_plots_dialog(parent, settings_path):
     notebook.select(notebook.tabs()[2])
 
     def apply():
-        fields = {key: var.get().strip() for key, var in variables.items()}
-        for key in flags:
-            if fields[key]:
-                fields[key] = fields[key] == "Yes"
+        fields = {}
+        for key, var in variables.items():
+            value = var.get().strip()
+            if value:
+                fields[key] = value == "Yes" if key in flags else value
         try:
             _standardize_plot_preferences(settings_path, fields)
         except (OSError, ValueError) as exc:
@@ -3643,7 +3644,8 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     }
 
     _plot_settings_tabs(notebook, settings_vars, kind=kind, printing=printing)
-    keep_saved_fields = True
+    preserved = {key: initial[key] for key in saved.keys() & initial.keys()}
+    apply_status = tk.StringVar(dialog)
     preview_job = None
     preview_photo = None
 
@@ -3690,21 +3692,35 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
             for var, trace in preview_traces:
                 var.trace_remove("write", trace)
 
-    preview_traces = [(var, var.trace_add("write", schedule_preview)) for var in settings_vars.values()]
+    def settings_changed(*_args):
+        apply_status.set("")
+        schedule_preview()
+
+    preview_traces = [(var, var.trace_add("write", settings_changed)) for var in settings_vars.values()]
     canvas.bind("<Configure>", schedule_preview)
     dialog.bind("<Destroy>", stop_preview)
 
     def restore_defaults():
-        nonlocal keep_saved_fields
-        keep_saved_fields = False
+        preserved.clear()
         for key, var in settings_vars.items():
             var.set(_plot_field_text(key, defaults[key]))
+
+    def apply_to_all():
+        fields = {key: settings_vars[key].get() for key in _common_plot_settings()
+                  if key != "format" or not printing}
+        try:
+            preferences = _standardize_plot_preferences(settings_path, fields)[kind]
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Apply to all plots", str(exc), parent=dialog)
+            return
+        preserved.update({key: preferences[key] for key in fields})
+        apply_status.set("Settings applied to all plots.")
 
     def finish(settings):
         if settings_path is not None:
             preferences = {
                 key: value for key, value in settings.items()
-                if value != defaults[key] or (keep_saved_fields and key in saved and value == initial[key])
+                if value != defaults[key] or preserved.get(key) == value
             }
             try:
                 _save_plot_preferences(settings_path, kind, preferences)
@@ -3742,6 +3758,9 @@ def plot_output_dialog(parent, kind, data, display, settings_path, printing=Fals
     foot = ttk.Frame(wrapper)
     foot.pack(fill="x", pady=(12, 0))
     ttk.Button(foot, text="Factory defaults", command=restore_defaults).pack(side="left")
+    if settings_path is not None:
+        ttk.Button(foot, text="Apply to all plots", command=apply_to_all).pack(side="left", padx=8)
+        ttk.Label(foot, textvariable=apply_status).pack(side="left")
     ttk.Button(foot, text="Cancel", command=dialog.destroy).pack(side="right")
     next_action = "Print plot…" if printing else "Save plot…"
     ttk.Button(foot, text=next_action, command=submit).pack(side="right", padx=8)

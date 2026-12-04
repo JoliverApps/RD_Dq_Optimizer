@@ -1777,6 +1777,52 @@ def check_gui(app, db_path, result):
                 assert all(prefs["bold_title"] for prefs in preferences.values())
                 assert preferences["clinical"]["title_font"] == 15
                 assert preferences["profile"]["title_font"] == preferences["dispersion"]["title_font"] == 14
+
+                preferences["dispersion"].update(title="Dispersion title", y_min=10)
+                preferences["profile"]["y_max"] = 150
+                app._write_plot_preferences(plot_preferences_path, preferences)
+                button("Save plot…", analysis).invoke()
+                output = dialog("Save plot — Clinical evaluation")
+                output_field(output, "File format").set("PDF")
+                for label, value in (("Width (in)", "6"), ("Plot title", "Clinical title")):
+                    field = output_field(output, label)
+                    field.delete(0, "end")
+                    field.insert(0, value)
+                button("Apply to all plots", output).invoke()
+                assert output.winfo_exists() and output.grab_current() == output
+                assert output_field(output, "Plot title").get() == "Clinical title"
+                applied = app._plot_preferences(plot_preferences_path)
+                for kind, prefs in applied.items():
+                    assert prefs["format"] == "PDF" and prefs["width_in"] == 6
+                    assert prefs["title_font"] == 15 and not prefs["show_grid"]
+                    assert prefs["y_min"] == prefs["y_max"] == ""
+                    assert {key: value for key, value in prefs.items()
+                            if key not in app._common_plot_settings()} == {
+                        key: value for key, value in preferences[kind].items()
+                        if key not in app._common_plot_settings()
+                    }
+                shared_path = Path(db_path).with_name("shared-settings.pdf")
+                with patch.object(filedialog, "asksaveasfilename", return_value=str(shared_path)):
+                    button("Save plot…", output).invoke()
+                assert shared_path.read_bytes().startswith(b"%PDF")
+                applied = app._plot_preferences(plot_preferences_path)
+                assert applied["clinical"]["format"] == "PDF"
+                assert applied["clinical"]["title"] == "Clinical title"
+
+                applied["profile"]["format"] = "SVG"
+                app._write_plot_preferences(plot_preferences_path, applied)
+                button("Print plot…", analysis).invoke()
+                output = dialog("Print plot — Clinical evaluation")
+                field = output_field(output, "Raster resolution (ppi)")
+                field.delete(0, "end")
+                field.insert(0, "144")
+                button("Apply to all plots", output).invoke()
+                assert output.winfo_exists()
+                button("Cancel", output).invoke()
+                applied = app._plot_preferences(plot_preferences_path)
+                assert all(prefs["ppi"] == 144 for prefs in applied.values())
+                assert applied["profile"]["format"] == "SVG"
+
                 table_tab = next(
                     page for page in analysis_tabs.tabs()
                     if analysis_tabs.tab(page, "text") == "Prescription values"

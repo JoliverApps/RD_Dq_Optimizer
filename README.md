@@ -130,7 +130,7 @@ In **Typography**, use **Bold title** and **Bold axis labels** independently for
 
 Use **Legend position** in **Appearance** to choose **best**, an edge, or a corner. The dispersion and clinical plots make room for the legend at the chosen edge. The optimization profile keeps its usual axis scale and moves the legend when needed to clear the marked minima. This tab also controls data line style and width, marker size, primary series color, and grid appearance.
 
-Choose **Edit → Standardize plots…** in either window to apply shared export and print settings across all three plots. Every field starts blank. Fill in the settings you want to change, including **Show plot title** and **Legend position**. Edit the title text, axis labels, and other plot-specific settings in each plot’s **Save plot…** or **Print plot…** dialog.
+Use **Apply to all plots** in a plot’s save or print settings to copy the current shared settings to all three plots and continue editing. Blank axis limits restore automatic scaling, and each plot keeps its own title, axis labels, and plot-specific options. To change only selected shared settings, choose **Edit → Standardize plots…** and fill in the relevant fields.
 
 Use **Plot-specific** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
 
