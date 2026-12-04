@@ -20,6 +20,7 @@ def main():
             args = parser.parse_args()
             report = Path(args.self_test)
             report.parent.mkdir(parents=True, exist_ok=True)
+            watch_timeout = getattr(sys, "frozen", False) and sys.platform == "win32"
             with report.with_suffix(".log").open("w", encoding="utf-8", buffering=1) as log:
                 stdout, stderr = sys.stdout, sys.stderr
                 if sys.stdout is None:
@@ -27,7 +28,8 @@ def main():
                 if sys.stderr is None:
                     sys.stderr = log
                 print("Running desktop self-test", file=log)
-                faulthandler.dump_traceback_later(90, repeat=True, file=log)
+                if watch_timeout:
+                    faulthandler.dump_traceback_later(90, repeat=True, file=log)
                 try:
                     from runtime_check import run_checks
 
@@ -36,7 +38,8 @@ def main():
                     traceback.print_exc(file=log)
                     return 1
                 finally:
-                    faulthandler.cancel_dump_traceback_later()
+                    if watch_timeout:
+                        faulthandler.cancel_dump_traceback_later()
                     sys.stdout, sys.stderr = stdout, stderr
             return 0
         # Windowed executables have no standard streams. Retain CLI output in a log.
