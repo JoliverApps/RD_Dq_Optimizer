@@ -755,6 +755,53 @@ def check_dispersion_overlays(app, detail):
         assert len(ax.collections) == 2
 
 
+def check_permutation_test(app):
+    from itertools import permutations
+
+    import numpy as np
+
+    rows = [("A", 60, 20), ("B", 62, 20), ("C", 70, 28), ("D", 70, 4)]
+    doses = [row[1] for row in rows]
+    counts = [row[2] for row in rows]
+    assignments = set(permutations(counts))
+
+    for objective in ("sse", "sd", "range"):
+        fit = app.analyze(1.5, -7, 7, .25, rows, method=objective)
+        detail = app.build_analysis({"name": "Multiple fraction counts", "result": fit})
+        result = app.run_permutation_test(detail)
+        threshold = fit["sample_sd"][fit["idx"]]
+
+        def qualifies(assignment):
+            permuted = [(str(i), dose, count) for i, (dose, count) in enumerate(zip(doses, assignment))]
+            candidate = app.analyze(1.5, -7, 7, .25, permuted, method=objective)
+            sd = candidate["sample_sd"][candidate["idx"]]
+            return sd <= threshold or abs(sd - threshold) <= 1e-12
+
+        hits = sum(qualifies(assignment) for assignment in assignments)
+        assert result["method"] == "Exact"
+        assert result["evaluated_assignments"] == len(assignments) == 12
+        assert result["qualifying_assignments"] == hits
+        assert result["p_value"] == hits / len(assignments)
+
+    rng = np.random.default_rng(45)
+    draws = 18
+    hits = sum(qualifies(rng.permutation(counts)) for _ in range(draws))
+    monte_carlo = app.run_permutation_test(detail, "Monte Carlo", draws, seed=45)
+    assert monte_carlo["qualifying_assignments"] == hits
+    assert monte_carlo["p_value"] == (hits + 1) / (draws + 1)
+
+    def cancel(fraction, _message):
+        if fraction > 0:
+            raise app.CalculationCancelled()
+
+    try:
+        app.run_permutation_test(detail, progress=cancel)
+    except app.CalculationCancelled:
+        pass
+    else:
+        raise AssertionError("Permutation test ignored cancellation")
+
+
 def check_complete_report(app, folder):
     from docx import Document
 
@@ -766,6 +813,9 @@ def check_complete_report(app, folder):
     document = Document(word)
     text = "\n".join(p.text for p in document.paragraphs)
     assert "among which 2 had a recorded local tumor control rate" in text
+    permutation = app.run_permutation_test(detail)
+    p_line = f"the exact permutation test yielded p = {app._permutation_p_text(permutation)}."
+    assert p_line in text
     assert "Clinical Evaluation" in text and "Beta distribution" not in text
     assert len(document.tables) == 4 and len(document.inline_shapes) == 3
     assert document.tables[2].cell(3, 0).text == "Hypofractionated"
@@ -774,11 +824,17 @@ def check_complete_report(app, folder):
     tex = app.export_complete_report(detail, folder, "LaTeX")
     content = tex.read_text(encoding="utf-8")
     assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
+    assert p_line in content and r"\begin{equation}\label{eq_results_EQD2_trend}" in content
     figures = {"RDEQD2SumOfSquaredDeviationsMinimizationProfile.pdf",
                "RDAndLQEQD2VersusDosePerFraction.pdf", "ObservedLocalTumorControlVersusRDEQD2.pdf"}
     assert {p.name for p in tex.parent.iterdir()} == figures | {"CompleteResultsReport.tex"}
     assert all((tex.parent / name).read_bytes().startswith(b"%PDF") and name in content for name in figures)
     assert detail["robustness"] is None
+    assert detail["permutation"] is None
+    detail["permutation"] = permutation
+    [data] = app.export_analysis_tables(detail, folder, "json")
+    tables = json.loads(data.read_text(encoding="utf-8"))["tables"]
+    assert tables["permutation_test"] == [permutation]
 
 
 def check_clinical_evaluation(app, folder):
@@ -2134,8 +2190,10 @@ def run_checks(report_path, include_gui=True):
             passed("Plot typography, profile legend clearance, and Dq in the legend statistics")
             check_dispersion_overlays(app, details)
             passed("Dispersion legend clearance and independent dispersion and clinical overlays")
+            check_permutation_test(app)
+            passed("Exact and Monte Carlo permutation tests agree with direct refits")
             check_complete_report(app, folder)
-            passed("Complete Word, PDF, and LaTeX reports with calculated robustness")
+            passed("Complete Word, PDF, and LaTeX reports with calculated robustness and permutation p-value")
             robustness = app.run_robustness(details)
             assert len(robustness["leave_one_out"]) == len(prostate["prescriptions"])
             for extension in app.IMAGE_FORMATS.values():

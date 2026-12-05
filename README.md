@@ -92,7 +92,7 @@ The **Calibration summary** gives one row per optimized set with the selected α
 | **Optimization profile** | The selected objective across q for all fitted sets, with the minima and available profile bounds. |
 | **EQD2 dispersion** | RD EQD2 versus dose per fraction at the fitted Dq, with optional LQ points, prescription labels, and 95% confidence intervals for the displayed model means. Enter a positive **Reference EQD2 (Gy)** or leave it blank to hide the line, then click **Apply**. |
 | **Clinical evaluation** | The relationship between fitted RD EQD2 and the recorded local control percentages. |
-| **Robustness** | Leave-one-out recalibrations and α/β sensitivity. |
+| **Robustness** | Leave-one-out recalibration, α/β sensitivity, and a permutation test for EQD2 dispersion. |
 
 Use **Optimized set** to select the set shown in the three analysis tabs. **Analysis…** opens those views in a separate window and adds **Prescription values**, which lists RD and LQ BED and EQD2 for each checked prescription, and **Summary & trends**, which lists the model parameters and descriptive statistics.
 
@@ -116,6 +116,8 @@ In **Robustness**, enter one or more comma-separated positive α/β values in Gy
 
 For sets with at least three checked prescriptions, **Leave-one-out** refits Dq after omitting each prescription in turn, then evaluates the omitted prescription's EQD2 at that fit. The view reports how far each held-out EQD2 falls from the remaining prescriptions' mean and gives the root mean square of those deviations. When dose per fraction varies, the view also reports the Dq that makes the EQD2 trend as close to horizontal as possible within the search interval.
 
+Open **Robustness → Permutation test** and click **Run permutation test** to see how often reassigned total doses produce an optimized sample EQD2 SD at or below the observed value. **Automatic** uses exact enumeration for up to two million assignments and Monte Carlo sampling for larger sets. You can also select **Exact** or **Monte Carlo** directly and set the sample count. The result shows the method used, the observed SD, and the number of qualifying assignments. Exact runs on large sets can take time and can be cancelled. [Permutation test method](MATHEMATICS.md#permutation-test)
+
 ## Save, print, and export
 
 In either window, display a plot and choose **File → Save plot…** (**Ctrl+S**) or **File → Print plot…** (**Ctrl+P**). To work with the clinical figure, select **Clinical evaluation → Plot**. Both commands are disabled when the current view contains no plot.
@@ -134,9 +136,9 @@ Use **Apply to all plots** in a plot’s save or print settings to copy the curr
 
 Use **Plot-specific** to show or hide overlays. On the optimization profile, choose whether to show objective curves, minimum markers, or the profile bounds. On the dispersion plot, control the RD and LQ trends, reference line, mean lines, RD standard deviation band, and trend equations. On the clinical plot, control the observed mean, linear fit, prescription cluster, beta distribution mean, and beta distribution interval.
 
-**File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. In the **Prescriptions** menu, **Export prescription set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
+**File → Export results…** opens a data export dialog in either window. Choose CSV, Excel, TSV, JSON, or LaTeX, and export the current set or all optimized sets. Include the optimization grid or calculated robustness results if needed. A permutation result is included for each set on which you have run the test. In the **Prescriptions** menu, **Export prescription set…** offers CSV, Excel, and JSON for the checked prescriptions in the viewed set. Use CSV for re-import.
 
-Choose **File → Export complete report…** or the **Export complete report…** option under **Export results** to generate a Results section for the current optimized set. The report includes the selected prescription and local-control counts, calibration results, tables, figures, and automatically calculated robustness. The final subsection shows recorded local control against RD EQD2 with the mean, linear fit, and shaded cluster where available. Word and PDF embed the figures. LaTeX creates a subfolder containing `CompleteResultsReport.tex` and its vector PDF figures.
+Choose **File → Export complete report…** or the **Export complete report…** option under **Export results** to generate a Results section for the current optimized set. It covers the selected prescriptions, Dq calibration and EQD2 agreement, and descriptor robustness. The calibration paragraph gives the permutation p-value, using the completed test for that set or running **Automatic** during export. The final subsection shows recorded local control against RD EQD2 with the mean, linear fit, and shaded cluster where available. Word and PDF embed the figures. LaTeX creates a subfolder containing `CompleteResultsReport.tex` and its vector PDF figures.
 
 [Online manual](https://joliverapps.github.io/RD_Dq_Optimizer/)
 

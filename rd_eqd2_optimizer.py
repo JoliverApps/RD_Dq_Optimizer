@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +31,9 @@ import sympy as sp
 REFERENCE_DOSE_GY = 2.0
 _SERIES_THRESHOLD = 1e-2
 _DIRECT_Q_FRACTION = 0.25
+EXACT_PERMUTATION_LIMIT = 2_000_000
+DEFAULT_PERMUTATION_SAMPLES = 10_000
+PERMUTATION_MODES = ("Automatic", "Exact", "Monte Carlo")
 
 # Symbolic signed-RD reconstruction and cumulative-hazard ratio.
 AB = sp.symbols("alpha_over_beta", positive=True, real=True)
@@ -1779,6 +1783,7 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
         "boundary": i in (0, len(r["q"]) - 1),
         "source_result": r,
         "robustness": None,
+        "permutation": None,
     }
     analysis["clinical"] = (clinical_evaluation(analysis, _progress_span(progress, .3, 1))
                             if include_clinical else None)
@@ -2098,6 +2103,152 @@ def analysis_summary(a):
     return rows
 
 
+def _fraction_assignments(indices):
+    """Generate unique permutations of a sorted list of fraction-count indices."""
+    values = list(indices)
+    while True:
+        yield tuple(values)
+        i = len(values) - 2
+        while i >= 0 and values[i] >= values[i + 1]:
+            i -= 1
+        if i < 0:
+            return
+        j = len(values) - 1
+        while values[j] <= values[i]:
+            j -= 1
+        values[i], values[j] = values[j], values[i]
+        values[i + 1:] = reversed(values[i + 1:])
+
+
+def _permutation_screen(ab, grid, doses, fraction_counts, compare_sse, sd_is_objective):
+    """Build shortcuts that leave ambiguous assignments to the original optimizer."""
+    n = len(doses)
+    cells = n * len(fraction_counts)
+    points = min(257, len(grid), max(2, 1_000_000 // cells))
+    q = grid[np.linspace(0, len(grid) - 1, points, dtype=int)]
+    per_fraction = doses[:, None] / fraction_counts
+    branch, reserve, rate = _signed_rd_parameters(ab, q)
+    effect = _fraction_effect_values(
+        q[:, None, None], branch[:, None, None], reserve[:, None, None],
+        rate[:, None, None], per_fraction,
+    ) * (REFERENCE_DOSE_GY * fraction_counts)
+    reference = _fraction_effect_values(q, branch, reserve, rate, REFERENCE_DOSE_GY)
+    rows = np.arange(n)
+    first, second = np.triu_indices(n, 1)
+
+    def classify(assignments):
+        qualified = np.zeros(len(assignments), dtype=bool)
+        unresolved = np.zeros(len(assignments), dtype=bool)
+
+        def search(ids, left, right):
+            ids = ids[~qualified[ids]]
+            if not ids.size:
+                return
+            pairs = assignments[ids]
+            # The effect F(d) decreases with q on both branches and is continuous at zero.
+            # In F(d), |q|*(1-exp(-s*d)) grows with |q| because |q|*s and
+            # (1-exp(-s*d))/(s*d) both grow. Bound the ratio by opposite endpoints.
+            lower = effect[right, rows, pairs] / reference[left]
+            upper = effect[left, rows, pairs] / reference[right]
+            lower -= 1e-11 * np.abs(lower)
+            upper += 1e-11 * np.abs(upper)
+            gaps = np.maximum(lower[:, first] - upper[:, second],
+                              lower[:, second] - upper[:, first])
+            # SSE is the sum of squared pairwise differences divided by n.
+            possible = np.sum(np.maximum(gaps, 0)**2, axis=1) <= n * compare_sse
+            ids, pairs = ids[possible], pairs[possible]
+            if sd_is_objective and ids.size:
+                found = np.zeros(len(ids), dtype=bool)
+                for endpoint in (left, right):
+                    values = effect[endpoint, rows, pairs] / reference[endpoint]
+                    sse = np.sum((values - values.mean(axis=1, keepdims=True))**2, axis=1)
+                    found |= sse <= compare_sse
+                qualified[ids[found]] = True
+                ids = ids[~found]
+            if right - left <= 1:
+                unresolved[ids] = True
+            elif ids.size:
+                middle = (left + right) // 2
+                search(ids, left, middle)
+                search(ids, middle, right)
+
+        search(np.arange(len(assignments)), 0, len(q) - 1)
+        return int(qualified.sum()), np.flatnonzero(unresolved & ~qualified)
+
+    return classify
+
+
+def run_permutation_test(analysis, mode="Automatic", samples=DEFAULT_PERMUTATION_SAMPLES,
+                         *, seed=0, progress=None):
+    """Compare observed EQD2 dispersion against reassigned fraction counts."""
+    if mode not in PERMUTATION_MODES:
+        raise ValueError("Choose Automatic, Exact, or Monte Carlo.")
+    fitted = analysis["source_result"]
+    ab = fitted["ab"]
+    schedules = fitted["schedules"]
+    n = len(schedules)
+    dose = np.array([p.total_gy for p in schedules])
+    fractions, observed, repeats = np.unique(
+        [p.fractions for p in schedules], return_inverse=True, return_counts=True
+    )
+    distinct = math.factorial(n) // math.prod(math.factorial(int(k)) for k in repeats)
+    exact = mode == "Exact" or (mode == "Automatic" and distinct <= EXACT_PERMUTATION_LIMIT)
+    if exact:
+        assignments = _fraction_assignments(np.repeat(np.arange(len(fractions)), repeats))
+        total = distinct
+    else:
+        if not isinstance(samples, (int, np.integer)) or samples < 1:
+            raise ValueError("Enter a positive whole number of Monte Carlo samples.")
+        rng = np.random.default_rng(seed)
+        assignments = (rng.permutation(observed) for _ in range(samples))
+        total = samples
+    observed_sd = float(fitted["sample_sd"][fitted["idx"]])
+    observed_sse = float(fitted["sse"][fitted["idx"]])
+    if not math.isfinite(observed_sse):
+        raise ValueError("The observed EQD2 dispersion must be finite.")
+    observed_scale = float(np.max(np.abs(fitted["eqd2"][fitted["idx"]])))
+    sd_tolerance = 64 * np.finfo(float).eps * observed_scale
+    compare_sse = (observed_sd + sd_tolerance)**2 * (n - 1)
+    _report_progress(progress, 0, "Preparing the permutation test")
+    hits = total
+    if distinct > 1 and np.ptp(dose) > 0:
+        start, stop, step = (fitted[k] for k in ("search_start", "search_end", "search_step"))
+        method = fitted["method"]
+        classify = _permutation_screen(ab, grid_values(start, stop, step), dose, fractions,
+                                       compare_sse, sd_is_objective=method != "range")
+        batch_size = max(1, min(2048, 100_000 // (n * n)))
+        examined, hits = 0, 0
+        while batch := list(islice(assignments, batch_size)):
+            _report_progress(progress, examined / total, "Evaluating fraction-count pairings")
+            batch = np.asarray(batch)
+            definite_hits, unresolved = classify(batch)
+            hits += definite_hits
+            for index in unresolved:
+                permuted = [(row.name, row.total_gy, int(fractions[k]))
+                            for row, k in zip(schedules, batch[index], strict=True)]
+                part = _progress_span(progress, (examined + index) / total,
+                                      (examined + index + 1) / total,
+                                      "Reoptimizing a permuted prescription set")
+                fit = analyze(ab, start, stop, step, permuted, method=method, progress=part)
+                hits += int(fit["sse"][fit["idx"]] <= compare_sse)
+            examined += len(batch)
+    correction = int(not exact)
+    _report_progress(progress, 1, "Permutation test complete")
+    return {
+        "method": "Exact" if exact else "Monte Carlo",
+        "observed_SD_Gy": observed_sd,
+        "distinct_assignments": distinct,
+        "evaluated_assignments": total,
+        "qualifying_assignments": hits,
+        "seed": None if exact else seed,
+        "p_value": (hits + correction) / (total + correction),
+    }
+
+
+def _permutation_p_text(result):
+    return np.format_float_positional(result["p_value"], precision=3, fractional=False, trim="-")
+
+
 def run_robustness(a, alpha_beta_values=None, progress=None):
     _report_progress(progress, 0, "Preparing robustness analysis")
     r = a["source_result"]
@@ -2293,6 +2444,8 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         tables["robustness_summary"] = [
             {"metric": k, "value": v} for k, v in robust_summary.items()
         ]
+    if a.get("permutation"):
+        tables["permutation_test"] = [a["permutation"]]
     if include_grid:
         result = a["source_result"]
         tables["optimization_grid"] = [
@@ -2402,6 +2555,7 @@ def _results_report_blocks(detail, figures):
     doses = [row["d_Gy"] for row in rows]
     beds = [row["RD_BED_Gy"] for row in rows]
     number = _report_number
+    calibration = f"RD used Dq = {detail['D_q']:.4f} Gy at α/β = {detail['alpha_beta']:g} Gy."
     blocks = [
         ("title", "Results"),
         ("heading", "Selected Prescription Set"),
@@ -2409,7 +2563,7 @@ def _results_report_blocks(detail, figures):
          f"had a recorded local tumor control rate. Doses per fraction ranged from "
          f"{min(doses):.2f} to {max(doses):.2f} Gy."),
         ("heading", "Determination of Dq and EQD2 Agreement"),
-        ("table", "Selected prescriptions and their RD and LQ EQD2 and RD BED.",
+        ("table", f"Selected prescriptions and their RD and LQ EQD2 and RD BED. {calibration}",
          ("Prescription", "Total dose (Gy)", "n", "Dose per fraction (Gy)", "RD EQD2 (Gy)", "LQ EQD2 (Gy)", "RD BED (Gy)"),
          [(p["prescription"], number(p["D_Gy"]), str(p["n"]), number(p["d_Gy"]),
            number(p["RD_EQD2_Gy"]), number(p["LQ_EQD2_Gy"]), number(p["RD_BED_Gy"])) for p in rows]
@@ -2426,27 +2580,34 @@ def _results_report_blocks(detail, figures):
     }[detail["method"]]
     objective_unit = "Gy²" if metric == "sse" else "Gy"
     boundary_note = " The minimum was at a search endpoint." if detail["boundary"] else ""
-    descriptors = (f"The RD descriptors were r = {detail['r']:.4f} and s = {detail['s']:.4f} Gy⁻¹."
-                   if detail["s"] is not None else f"The RD resilience was r = {detail['r']:.4f}.")
+    descriptors = (f"the corresponding RD pair (r, s) = ({detail['r']:.4f}, {detail['s']:.4f} Gy⁻¹)"
+                   if detail["s"] is not None else f"the corresponding RD resilience r = {detail['r']:.4f}")
+    permutation = detail["permutation"]
+    test_name = "exact permutation test" if permutation["method"] == "Exact" else "Monte Carlo permutation test"
     blocks.append(("text",
         f"At an input α/β of {detail['input_alpha_beta']:g} Gy, minimizing the {criterion} of RD EQD2 "
-        f"yielded Dq = {detail['D_q']:.4f} Gy at α/β = {detail['alpha_beta']:g} Gy, with a minimum "
-        f"of {result[metric][result['idx']]:.4f} {objective_unit}. "
-        f"{descriptors} "
-        f"The mean EQD2 was {rd['mean']:.2f} Gy, with a sample SD of {rd['SD']:.2f} Gy and "
-        f"an RSD of {rd['RSD']:.2f}%. Individual EQD2 values ranged from {rd['minimum']:.2f} "
-        f"to {rd['maximum']:.2f} Gy.{boundary_note}"))
+        f"yielded Dq = {detail['D_q']:.4f} Gy, with a minimum of "
+        f"{result[metric][result['idx']]:.2f} {objective_unit} and {descriptors}. "
+        f"The resulting distribution had a mean EQD2 of {rd['mean']:.2f} Gy, a sample SD of "
+        f"{rd['SD']:.2f} Gy, and an RSD of {rd['RSD']:.2f}%, with values ranging from "
+        f"{rd['minimum']:.2f} to {rd['maximum']:.2f} Gy, and the {test_name} yielded "
+        f"p = {_permutation_p_text(permutation)}.{boundary_note}"))
     blocks.append(("figure", figures["dispersion"],
         "EQD2 versus dose per fraction. Blue circles show RD values and the shaded band "
         "shows the RD mean ± one sample SD."
         + (" Orange squares show LQ values." if detail["models"]["LQ"]["mean"] is not None else "")
         + (" The gold line marks the selected reference." if detail["reference"] is not None else "")))
     if rd["slope"] is not None:
-        blocks.append(("text",
-            f"The least-squares linear trend was EQD2(d) = {rd['intercept']:.4f} "
-            f"{number(rd['slope'], 5, signed=True)} d. The absolute excursion across the "
-            f"fractionation range was {rd['delta_trend']:.3f} Gy, corresponding to η = {rd['eta']:.3f}%."))
-    blocks.append(("table", "RD descriptors and EQD2 distribution.", ("Quantity", "Value"), [
+        trend = f"{rd['intercept']:.4f} {number(rd['slope'], 5, signed=True)}"
+        blocks.extend([
+            ("text", "The least-squares linear trend between EQD2 and dose per fraction was"),
+            ("equation", f"EQD2(d) = {trend} d",
+             rf"\widehat{{\mathrm{{EQD2}}}}(d)={trend}d,"),
+            ("text", f"corresponding to an absolute excursion of {rd['delta_trend']:.3f} Gy "
+             f"across the range of {min(doses):.2f} to {max(doses):.2f} Gy per fraction "
+             f"and a relative increment in EQD2 of η = {rd['eta']:.3f}%."),
+        ])
+    blocks.append(("table", f"RD descriptors and EQD2 distribution. {calibration}", ("Quantity", "Value"), [
         ("Number of prescriptions", str(n)), ("Dq (Gy)", number(detail["D_q"], 4)),
         ("Resilience r", number(detail["r"], 4)), ("Sensitization rate s (Gy⁻¹)", number(detail["s"], 4)),
         (f"Minimum objective ({objective_unit})", number(result[metric][result["idx"]], 4)),
@@ -2460,9 +2621,13 @@ def _results_report_blocks(detail, figures):
     lower, upper = detail["bounds"]
     measure = "sample SD" if detail["profile_measure"] == "sd" else "EQD2 range"
     if lower is not None and upper is not None:
+        minimum = result["spread" if detail["profile_measure"] == "range" else "sample_sd"][result["idx"]]
+        ceiling = minimum * (1 + detail["bound_pct"] / 100)
         blocks.append(("text",
             f"The interval in which {measure} remained within {detail['bound_pct']:g}% "
-            f"of its minimum was {lower:.3f}–{upper:.3f} Gy."))
+            f"of its minimum was {lower:.3f}–{upper:.3f} Gy, encompassing the optimum "
+            f"of {detail['D_q']:.4f} Gy and corresponding to {measure} values no greater than "
+            f"{ceiling:.2f} Gy compared with the minimum of {minimum:.2f} Gy."))
     else:
         limits = ", ".join(f"{side} {value:.3f} Gy" for side, value in
                            (("lower", lower), ("upper", upper)) if value is not None)
@@ -2477,11 +2642,18 @@ def _results_report_blocks(detail, figures):
     if held_out:
         omitted = min(held_out, key=lambda row: row["D_q_Gy"])
         highest = max(held_out, key=lambda row: row["D_q_Gy"])
+        eta_values = [row["eta_percent"] for row in held_out if row["eta_percent"] is not None]
+        eta_range = (f", while η ranged from {min(eta_values):.3f}% to {max(eta_values):.3f}%"
+                     if eta_values else "")
+        deviations = [row["held_out_deviation_Gy"] for row in held_out]
         blocks.extend([
             ("text", f"Leave-one-out fits gave Dq values from {omitted['D_q_Gy']:.4f} Gy "
              f"when omitting {omitted['omitted_prescription']} to {highest['D_q_Gy']:.4f} Gy "
-             f"when omitting {highest['omitted_prescription']}. The held-out EQD2 RMSE was "
-             f"{number(robust['held_out_RMSE_Gy'])} Gy."),
+             f"when omitting {highest['omitted_prescription']}. RSD ranged from "
+             f"{min(row['RSD_percent'] for row in held_out):.2f}% to "
+             f"{max(row['RSD_percent'] for row in held_out):.2f}%{eta_range}. Held-out EQD2 "
+             f"deviations ranged from {min(deviations):+.2f} to {max(deviations):+.2f} Gy, "
+             f"with an overall RMSE of {number(robust['held_out_RMSE_Gy'])} Gy."),
             ("table", "Leave-one-out recalibration. The deviation is the omitted prescription's "
              "EQD2 minus the mean of the retained prescriptions at the recalibrated Dq.",
              ("Omitted prescription", "Dq (Gy)", "RSD (%)", "η (%)", "Held-out deviation (Gy)"),
@@ -2535,6 +2707,9 @@ def _write_report_latex(path, blocks):
             lines.append(f"\\{command}{{{_latex_escape(fields[0])}}}")
         elif kind == "text":
             lines.append(_latex_escape(fields[0]))
+        elif kind == "equation":
+            lines.extend([r"\begin{equation}\label{eq_results_EQD2_trend}",
+                          fields[1], r"\end{equation}"])
         elif kind == "figure":
             figure, caption = fields
             lines.extend([r"\begin{figure}[H]", r"\centering",
@@ -2582,6 +2757,8 @@ def _write_report_word(path, blocks):
             document.add_heading(fields[0], 1 if kind == "title" else 2)
         elif kind == "text":
             document.add_paragraph(fields[0])
+        elif kind == "equation":
+            document.add_paragraph(fields[0], style="Quote")
         elif kind == "figure":
             figure, caption = fields
             with Image.open(figure) as image:
@@ -2644,8 +2821,9 @@ def _write_report_pdf(path, blocks):
     flow = []
     previous_kind = None
     for kind, fields in _number_report_captions(blocks):
-        if kind in ("title", "heading", "text"):
-            flow.append(Paragraph(escape(fields[0]), {"title": title, "heading": heading, "text": body}[kind]))
+        if kind in ("title", "heading", "text", "equation"):
+            style = {"title": title, "heading": heading}.get(kind, body)
+            flow.append(Paragraph(escape(fields[0]), style))
         elif kind == "figure":
             figure, legend = fields
             picture = Image(str(figure))
@@ -2674,13 +2852,17 @@ def _write_report_pdf(path, blocks):
 
 
 def export_complete_report(analysis, destination, format_name, alpha_beta_values=None, progress=None):
-    """Calculate robustness and export one set, with a portable LaTeX bundle."""
+    """Export one set with robustness, a permutation result, and its figures."""
     import shutil
     import tempfile
     from itertools import count
 
     detail = dict(analysis)
-    run_robustness(detail, alpha_beta_values, _progress_span(progress, 0, .64))
+    run_robustness(detail, alpha_beta_values, _progress_span(progress, 0, .30))
+    if detail.get("permutation") is None:
+        detail["permutation"] = run_permutation_test(
+            detail, progress=_progress_span(progress, .30, .64)
+        )
     destination = Path(destination)
     latex = format_name == "LaTeX"
     directory = destination if latex else destination.parent
@@ -4505,8 +4687,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     robust_tabs.pack(fill="both", expand=True)
     loo_page = ttk.Frame(robust_tabs)
     ab_page = ttk.Frame(robust_tabs)
+    permutation_page = ttk.Frame(robust_tabs, padding=12)
     robust_tabs.add(loo_page, text="Leave-one-out recalibration")
     robust_tabs.add(ab_page, text="α/β sensitivity")
+    robust_tabs.add(permutation_page, text="Permutation test")
     loo_table = table(
         loo_page,
         (
@@ -4532,6 +4716,59 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             "boundary",
         ),
         name_width=140,
+    )
+    perm_controls = ttk.Frame(permutation_page)
+    perm_controls.pack(fill="x", pady=(0, 8))
+    perm_mode = tk.StringVar(value=PERMUTATION_MODES[0])
+    ttk.Label(perm_controls, text="Method").pack(side="left")
+    perm_picker = ttk.Combobox(perm_controls, values=PERMUTATION_MODES, textvariable=perm_mode,
+                               state="readonly", width=14)
+    perm_picker.pack(side="left", padx=(7, 16))
+    ttk.Label(perm_controls, text="Monte Carlo samples").pack(side="left")
+    perm_samples = tk.StringVar(value=str(DEFAULT_PERMUTATION_SAMPLES))
+    samples_entry = ttk.Entry(perm_controls, textvariable=perm_samples, width=10)
+    _validate_numeric_entry(samples_entry, integer=True)
+    samples_entry.pack(side="left", padx=7)
+    perm_note = tk.StringVar()
+    ttk.Label(permutation_page, textvariable=perm_note, justify="left", wraplength=650).pack(anchor="w")
+
+    def update_sample_input(_event=None):
+        samples_entry.configure(state="disabled" if perm_mode.get() == "Exact" else "normal")
+
+    perm_picker.bind("<<ComboboxSelected>>", update_sample_input)
+
+    def refresh_permutation():
+        permutation = current()["permutation"]
+        if permutation is None:
+            perm_note.set("Run the test to compare the fitted sample EQD2 SD with those "
+                          "obtained by shuffling total doses across the selected fraction counts.")
+            return
+        method = permutation["method"]
+        hits = permutation["qualifying_assignments"]
+        total = permutation["evaluated_assignments"]
+        observed_sd = permutation["observed_SD_Gy"]
+        perm_note.set(
+            f"{method} permutation test\np = {_permutation_p_text(permutation)}\n"
+            f"Observed sample SD   {observed_sd:.6g} Gy\n"
+            f"Assignments with SD at or below observed   {hits:,} of {total:,}"
+        )
+
+    def calculate_permutation():
+        try:
+            detail = current()
+            mode = perm_mode.get()
+            samples = DEFAULT_PERMUTATION_SAMPLES if mode == "Exact" else int(perm_samples.get())
+            result = run_with_progress(window, "Permutation test",
+                lambda report: run_permutation_test(detail, mode, samples, progress=report))
+            detail["permutation"] = result
+            refresh_permutation()
+        except CalculationCancelled:
+            refresh_permutation()
+        except Exception as exc:
+            messagebox.showerror("Permutation test", str(exc), parent=window)
+
+    ttk.Button(perm_controls, text="Run permutation test", command=calculate_permutation).pack(
+        side="left", padx=5
     )
 
     def refresh_robustness():
@@ -4758,6 +4995,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         for control in beta_controls:
             control.configure(state="normal" if clinical and clinical["beta"] else "disabled")
         refresh_robustness()
+        refresh_permutation()
         redraw()
         redraw_clinical()
         update_plot_actions()

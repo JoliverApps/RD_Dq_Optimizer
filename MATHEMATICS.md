@@ -177,6 +177,14 @@ These quantities describe the selected prescription distribution.
 
 Leave-one-out analysis repeats the optimization with each prescription omitted. The held-out deviation is the omitted prescription's EQD2 at the refitted Dq minus the mean EQD2 of the retained prescriptions. The held-out RMSE is the root mean square of these deviations. The α/β sensitivity analysis repeats the optimization for each entered positive reference value, applying the q-dependent sign during every search. If fraction doses vary, the horizontal-trend calculation finds the q that minimizes the absolute slope of EQD2 against dose per fraction within the selected search interval.
 
+## Permutation test
+
+The test compares the fitted sample EQD2 SD with the SDs obtained by reassigning total doses across the selected fraction counts. Each assignment determines new values of $d=D/n$. The app uses the original α/β, search interval, grid step, and objective when evaluating each assignment. Conservative bounds on the attainable SD allow the app to classify assignments whose result is already determined and run the original optimizer for the remaining cases.
+
+For exact enumeration, $p=B/M$, where $M$ is the number of assignments including the observed one and $B$ counts assignments with fitted sample SD at or below the observed SD. Internally, the app permutes fraction counts across the indexed dose entries. It enumerates equal fraction counts only once per assignment, so $M=N!/\prod_k m_k!$ for multiplicities $m_k$ of the distinct fraction counts. Equal total doses retain their indexed positions, preserving the permutation weights.
+
+Monte Carlo mode samples $M$ assignments uniformly with replacement and includes the observed assignment separately, yielding $p=(B+1)/(M+1)$. The desktop app uses a fixed seed so the same inputs and sample count reproduce the result. The p-value is conditional on the selected doses and fraction counts. [Hemerik and Goeman, Exact testing with random permutations](https://doi.org/10.1007/s11749-017-0571-1)
+
 ## LQ comparison
 
 The analysis window calculates comparison values from the selected reference a:
@@ -239,6 +247,7 @@ The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
 | `fraction_bed` | BED per fraction |
 | `EQD2_FN`, `evaluate` | Prescription EQD2 values |
 | `analyze` | Objective search, statistics, and profile bounds |
+| `run_permutation_test` | Exact or Monte Carlo lower-tail test for fitted sample SD |
 | `clinical_evaluation` | EQD2 and observed local control summary |
 | `_clinical_cluster` | Enclosing rectangle selection |
 | `_fit_control_beta`, `_beta_control_prediction` | Conditional beta fit, mean, and interval |
