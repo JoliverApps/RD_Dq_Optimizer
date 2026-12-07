@@ -803,6 +803,8 @@ def check_permutation_test(app):
 
 
 def check_complete_report(app, folder):
+    from math import isclose
+
     from docx import Document
 
     rows = [("Reference", 78, 39, 0), ("Conventional", 79.2, 44),
@@ -818,13 +820,22 @@ def check_complete_report(app, folder):
     assert p_line in text
     assert "Clinical Evaluation" in text and "Beta distribution" not in text
     assert len(document.tables) == 4 and len(document.inline_shapes) == 3
-    assert document.tables[2].cell(3, 0).text == "Hypofractionated"
+    loo_table = document.tables[2]
+    assert loo_table.cell(0, 2).text == "Mean EQD2 (Gy)"
+    assert loo_table.cell(3, 0).text == "Hypofractionated"
+    recalibration = app.run_robustness(dict(detail))["leave_one_out"][2]
+    values = app.evaluate(1.5, [recalibration["D_q_Gy"]], result["schedules"])[0]
+    retained_mean = (values[0] + values[1] + values[3]) / 3
+    assert isclose(recalibration["mean_EQD2_Gy"], retained_mean)
+    assert isclose(recalibration["held_out_deviation_Gy"], values[2] - retained_mean)
+    assert loo_table.cell(3, 2).text == f"{retained_mean:.2f}"
     pdf = app.export_complete_report(detail, folder / "report.pdf", "PDF", [1, 2])
     assert pdf.read_bytes().startswith(b"%PDF") and pdf.stat().st_size > 10000
     tex = app.export_complete_report(detail, folder, "LaTeX")
     content = tex.read_text(encoding="utf-8")
     assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
     assert p_line in content and r"\begin{equation}\label{eq_results_EQD2_trend}" in content
+    assert f"Hypofractionated & {recalibration['D_q_Gy']:.4f} & {retained_mean:.2f} &" in content
     figures = {"RDEQD2SumOfSquaredDeviationsMinimizationProfile.pdf",
                "RDAndLQEQD2VersusDosePerFraction.pdf", "ObservedLocalTumorControlVersusRDEQD2.pdf"}
     assert {p.name for p in tex.parent.iterdir()} == figures | {"CompleteResultsReport.tex"}

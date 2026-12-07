@@ -2280,17 +2280,17 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
                                      _progress_span(progress, (omitted + .8) / tasks,
                                                     (omitted + 1) / tasks), include_clinical=False)
             dq = detail["D_q"]
-            name, total, n = rows[omitted].schedule_key
-            e = float(evaluate(a["input_alpha_beta"], np.array([dq]), rows)[0, omitted])
+            retained = detail["models"]["RD"]
+            held_out_eqd2 = float(evaluate(a["input_alpha_beta"], np.array([dq]), rows)[0, omitted])
             held_out.append(
                 {
-                    "omitted_prescription": name,
+                    "omitted_prescription": rows[omitted].name,
                     "D_q_Gy": dq,
-                    "mean_EQD2_Gy": detail["models"]["RD"]["mean"],
-                    "RSD_percent": detail["models"]["RD"]["RSD"],
-                    "eta_percent": detail["models"]["RD"]["eta"],
-                    "held_out_EQD2_Gy": e,
-                    "held_out_deviation_Gy": e - detail["models"]["RD"]["mean"],
+                    "mean_EQD2_Gy": retained["mean"],
+                    "RSD_percent": retained["RSD"],
+                    "eta_percent": retained["eta"],
+                    "held_out_EQD2_Gy": held_out_eqd2,
+                    "held_out_deviation_Gy": held_out_eqd2 - retained["mean"],
                     "boundary": detail["boundary"],
                 }
             )
@@ -2654,11 +2654,14 @@ def _results_report_blocks(detail, figures):
              f"{max(row['RSD_percent'] for row in held_out):.2f}%{eta_range}. Held-out EQD2 "
              f"deviations ranged from {min(deviations):+.2f} to {max(deviations):+.2f} Gy, "
              f"with an overall RMSE of {number(robust['held_out_RMSE_Gy'])} Gy."),
-            ("table", "Leave-one-out recalibration. The deviation is the omitted prescription's "
-             "EQD2 minus the mean of the retained prescriptions at the recalibrated Dq.",
-             ("Omitted prescription", "Dq (Gy)", "RSD (%)", "η (%)", "Held-out deviation (Gy)"),
-             [(row["omitted_prescription"], number(row["D_q_Gy"], 4), number(row["RSD_percent"]),
-               number(row["eta_percent"], 3), number(row["held_out_deviation_Gy"], signed=True))
+            ("table", "Leave-one-out recalibration. Mean EQD2 uses the retained prescriptions. "
+             "The deviation is the omitted prescription's EQD2 minus that mean, "
+             "both evaluated at the recalibrated Dq.",
+             ("Omitted prescription", "Dq (Gy)", "Mean EQD2 (Gy)", "RSD (%)", "η (%)",
+              "Held-out deviation (Gy)"),
+             [(row["omitted_prescription"], number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
+               number(row["RSD_percent"]), number(row["eta_percent"], 3),
+               number(row["held_out_deviation_Gy"], signed=True))
               for row in held_out]),
         ])
     else:
@@ -2690,7 +2693,7 @@ def _report_column_widths(count):
     return {
         2: (.67, .33),
         5: (.34, .14, .14, .14, .24),
-        6: (.33, .10, .08, .10, .19, .20),
+        6: (.32, .11, .15, .10, .10, .22),
         7: (.28, .09, .06, .08, .16, .16, .17),
     }[count]
 
@@ -3487,7 +3490,7 @@ def _plot_filename(kind, data, suffix, *, show_lq=True):
     return name + suffix
 
 
-MANUAL_URL = "https://joliverapps.github.io/RD_Dq_Optimizer/"
+MANUAL_URL = "https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MANUAL.md"
 
 
 def open_manual():
@@ -4703,6 +4706,16 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             "held_out_deviation_Gy",
             "boundary",
         ),
+        {
+            "omitted_prescription": "Omitted prescription",
+            "D_q_Gy": "Dq (Gy)",
+            "mean_EQD2_Gy": "Mean EQD2 (Gy)",
+            "RSD_percent": "RSD (%)",
+            "eta_percent": "η (%)",
+            "held_out_EQD2_Gy": "Held-out EQD2 (Gy)",
+            "held_out_deviation_Gy": "Deviation (Gy)",
+            "boundary": "Boundary",
+        },
     )
     ab_table = table(
         ab_page,

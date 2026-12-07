@@ -1,6 +1,6 @@
 # Mathematical model and calculations
 
-RD EQD2 Optimizer fits the Resilience–Depletion (RD) shoulder displacement Dq by comparing the equivalent doses of selected radiotherapy prescriptions. The running parameter is q, and its value at the selected minimum is reported as Dq. The survival model and BED formalism are described in J. Manuel Oliveira, *Resilience–depletion hypothesis: Unifying BED from conventional to ablative radiotherapy*, *Medical Physics* 53(5), e70490 (2026). [Published article](https://doi.org/10.1002/mp.70490)
+RD EQD2 Optimizer fits the Resilience–Depletion (RD) shoulder displacement Dq by comparing the equivalent doses of selected radiotherapy prescriptions. The running parameter is q, and its value at the selected minimum is reported as Dq. The survival model and BED formalism are described in J. Manuel Oliveira, *Resilience–depletion hypothesis: Unifying BED from conventional to ablative radiotherapy*, *Medical Physics* 53(5), e70490 (2026). [Published article](https://aapm.onlinelibrary.wiley.com/doi/10.1002/mp.70490)
 
 ## RD survival law
 
