@@ -6,3 +6,5 @@ sympy==1.14.0
 openpyxl==3.1.5
 python-docx==1.2.0
 reportlab==4.4.9
+tkinterweb==4.25.5
+tkinterweb-tkhtml==2.3.0

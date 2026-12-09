@@ -24,7 +24,7 @@ python -m pip install .
 rd-eqd2-optimizer
 ```
 
-To run the standalone script, keep it alongside [requirements.txt](requirements.txt), install the dependencies, and launch the script directly.
+To run the script directly, keep [requirements.txt](requirements.txt) and the [manual folder](rd_optimizer_help/) alongside it.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -40,7 +40,7 @@ python rd_eqd2_optimizer.py
 
 ## Documentation
 
-- [Manual](MANUAL.md) covers prescription data, result interpretation, plot settings, exports, and batch mode.
+- Open **Help → Manual** or press **F1** for the embedded offline guide. It covers prescription setup, optimization, result interpretation, figure settings, exports, and batch mode. You can also download [manual.html](rd_optimizer_help/manual.html) and open it in a browser.
 - [Model and calculations](MATHEMATICS.md) describes the equations, optimization, and statistics used by the app.
 - [Build desktop packages](BUILDING.md) explains local builds and releases.
 - [Original Resilience–Depletion article in *Medical Physics*](https://aapm.onlinelibrary.wiley.com/doi/10.1002/mp.70490) gives the published model and BED derivation.

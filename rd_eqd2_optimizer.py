@@ -3490,21 +3490,24 @@ def _plot_filename(kind, data, suffix, *, show_lq=True):
     return name + suffix
 
 
-MANUAL_URL = "https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MANUAL.md"
-
-
-def open_manual():
-    import webbrowser
-
-    webbrowser.open(MANUAL_URL)
-
-
-def add_manual_menu(menubar):
+def add_manual_menu(parent, menubar):
     import tkinter as tk
+    from tkinter import messagebox
+
+    def open_manual(section):
+        try:
+            from rd_optimizer_help import show_manual
+
+            show_manual(parent, section)
+        except (ImportError, OSError, RuntimeError, tk.TclError) as exc:
+            messagebox.showerror("Cannot open manual", str(exc), parent=parent)
 
     help_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Help", menu=help_menu)
-    help_menu.add_command(label="Manual", command=open_manual)
+    help_menu.add_command(label="Manual", accelerator="F1", command=lambda: open_manual("contents"))
+    help_menu.add_command(label="Parameter guide", command=lambda: open_manual("optimization"))
+    parent.bind("<F1>", lambda _event: open_manual("contents"))
+    return help_menu
 
 
 def add_plot_edit_menu(parent, menubar, settings_path):
@@ -5088,7 +5091,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         for page in tabs.tabs():
             view_menu.add_command(label=tabs.tab(page, "text"), command=lambda page=page: tabs.select(page))
         add_plot_view_options(view_menu)
-        add_manual_menu(analysis_menubar)
+        add_manual_menu(window, analysis_menubar)
         tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
         window.bind("<Control-s>", lambda event: save_selected_plot())
         window.bind("<Control-p>", lambda event: print_selected_plot())
@@ -6181,14 +6184,7 @@ def launch_gui(db_path=None):
     for label in ("Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness"):
         view_menu.add_command(label=label, command=lambda label=label: select_result_tab(label))
     add_plot_view_options(view_menu)
-    help_menu = tk.Menu(menubar, tearoff=False)
-    menubar.add_cascade(label="Help", menu=help_menu)
-    help_menu.add_command(label="Manual", command=open_manual)
-    help_menu.add_command(label="Parameter guide", command=lambda: messagebox.showinfo(
-        "Optimization settings",
-        "Bounds use sample EQD2 SD for SSE/SD optimization, or EQD2 range for range optimization.\n\n"
-        "Enter α/β for q ≥ 0; q < 0 uses its negative. At q = 0, EQD2 = D.", parent=root
-    ))
+    help_menu = add_manual_menu(root, menubar)
     help_menu.add_command(label="About RD Dq Optimizer", command=lambda: messagebox.showinfo(
         "RD Dq Optimizer", "RD Dq Optimizer\nResilience–Depletion EQD2 and BED calculations.", parent=root
     ))

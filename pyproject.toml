@@ -17,6 +17,10 @@ rd-eqd2-optimizer = "rd_eqd2_optimizer:main"
 
 [tool.setuptools]
 py-modules = ["rd_eqd2_optimizer"]
+packages = ["rd_optimizer_help"]
+
+[tool.setuptools.package-data]
+rd_optimizer_help = ["manual.html"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
