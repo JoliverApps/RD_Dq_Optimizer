@@ -1340,6 +1340,27 @@ def check_gui(app, db_path, result):
                     menubar.entrycget(i, "label") for i in range(menubar.index("end") + 1)
                     if menubar.type(i) == "cascade"
                 ] == ["File", "Edit", "Prescriptions", "Analysis", "View", "Help"]
+                from tkinterweb import HtmlFrame
+
+                button("Manual").invoke()
+                root.update()
+                manual = root.children["manual"]
+                html = next(widget for widget in children(manual) if isinstance(widget, HtmlFrame))
+                assert html.document.getElementById("contents").textContent == "RD EQD2 Optimizer Manual"
+                assert html.html.yview()[0] == 0
+                button("Parameter guide").invoke()
+                root.update()
+                assert root.children["manual"] is manual
+                settings_position = html.html.yview()[0]
+                assert settings_position > 0
+                export_link = html.document.querySelector('a[href="#exports"]')
+                html.cget("on_link_click")(html.resolve_url(export_link.getAttribute("href")))
+                root.update()
+                assert html.html.yview()[0] > settings_position
+                button("Contents", manual).invoke()
+                root.update()
+                assert html.html.yview()[0] == 0
+                button("Close", manual).invoke()
                 assert button("Analysis…").instate(["disabled"])
                 assert menu_state("Analysis…") == "disabled"
                 assert optimize.instate(["!disabled"])
@@ -2249,6 +2270,7 @@ def run_checks(report_path, include_gui=True):
             if include_gui:
                 check_gui(app, folder / "gui.sqlite3", result)
                 report["gui"] = "passed"
+                passed("Bundled HTML manual, Help menu, and section navigation")
                 passed("Modal progress, worker threads, Cancel, failure recovery and restored input")
                 passed("Main GUI, optimization, detailed analysis, settings, and export dialogs")
             else:

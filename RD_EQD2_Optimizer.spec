@@ -17,7 +17,10 @@ a = Analysis(
     [str(root / 'src' / 'main.py')],
     pathex=[str(root), str(root / 'src')],
     binaries=[],
-    datas=[(str(root / 'LICENSE'), '.')] + collect_data_files('docx', includes=['templates/*.docx']),
+    datas=[
+        (str(root / 'LICENSE'), '.'),
+        (str(root / 'rd_optimizer_help' / 'manual.html'), 'rd_optimizer_help'),
+    ] + collect_data_files('docx', includes=['templates/*.docx']),
     hiddenimports=[
         'PIL._tkinter_finder',
         'matplotlib.backends.backend_tkagg',

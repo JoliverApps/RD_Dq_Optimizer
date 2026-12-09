@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RD EQD2 Optimizer Manual</title>
+  <style>
+    body { margin: 0; background: #fff; color: #192b38; font: 15px/1.55 sans-serif; }
+    .page { display: block; max-width: 760px; margin: 0 auto; padding: 30px 26px 42px; }
+    h1, h2, h3 { line-height: 1.2; color: #14364d; }
+    h1 { margin: 0 0 10px; font-size: 32px; }
+    h2 { margin: 32px 0 12px; font-size: 25px; }
+    h3 { margin: 23px 0 8px; font-size: 18px; }
+    p, ul, ol, table, pre { margin: 0 0 14px; }
+    ul, ol { padding-left: 24px; }
+    li { margin: 5px 0; }
+    a { color: #145982; text-decoration: underline; }
+    a:visited { color: #634779; }
+    a:focus { outline: 2px solid #145982; }
+    .panel { display: block; padding: 14px 18px; background: #edf5fa; border-left: 4px solid #2e6a8f; }
+    .panel h2 { margin: 0 0 8px; font-size: 19px; }
+    .panel ol, .panel p { margin-bottom: 0; }
+    .related { margin-top: 18px; color: #405869; }
+    .rule { margin-top: 28px; border-top: 1px solid #d7e3eb; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; vertical-align: top; padding: 7px 9px; border-bottom: 1px solid #d7e3eb; }
+    th { background: #edf5fa; }
+    code, pre { font-family: monospace; }
+    pre { white-space: pre-wrap; padding: 10px 12px; background: #f2f6f8; }
+  </style>
+</head>
+<body>
+<main class="page">
+  <h1 id="contents">RD EQD2 Optimizer Manual</h1>
+  <p>Fit the Resilience–Depletion shoulder parameter D<sub>q</sub> at a fixed α/β, compare
+    equivalent doses across prescriptions, and export your analysis.</p>
+  <nav class="panel" aria-label="Contents">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#quick-start">Run your first fit</a></li>
+      <li><a href="#prescriptions">Create, import, and select prescriptions</a></li>
+      <li><a href="#optimization">Configure the optimization</a></li>
+      <li><a href="#results">Read the calibration and dose comparisons</a></li>
+      <li><a href="#clinical">Compare observed local tumor control</a></li>
+      <li><a href="#robustness">Run robustness and permutation analyses</a></li>
+      <li><a href="#exports">Save plots, data, and reports</a></li>
+    </ol>
+    <p><a href="#troubleshooting">Troubleshooting</a> · <a href="#batch">Batch mode</a> ·
+      <a href="#saved-data">Saved data</a></p>
+  </nav>
+
+  <h2 class="rule" id="quick-start">1. Run your first fit</h2>
+  <ol>
+    <li>In the <strong>Prescription sets</strong> sidebar, check <strong>Prostate — 10 prescriptions</strong>.
+      Open its tab under <strong>Prescriptions</strong> and check <strong>Include all prescriptions</strong>.</li>
+    <li>Use <strong>α/β (Gy)</strong> = 1.5 and the default <strong>Optimization settings</strong>.
+      Select the sum of squared deviations objective with search start 0 Gy, end 50 Gy, step 0.001 Gy,
+      and profile tolerance 5%.</li>
+    <li>Click <strong>Run optimization</strong>. When <strong>Results</strong> opens, check the
+      <strong>Calibration summary</strong>. This example gives D<sub>q</sub> ≈ 3.4833 Gy, a mean RD EQD2
+      of 75.59 Gy, and a sample standard deviation of 2.96 Gy.</li>
+    <li>Open <strong>EQD2 dispersion</strong> to see how the RD and LQ values vary with dose per fraction.
+      Open <strong>Clinical evaluation → Plot</strong> to see the prescriptions with recorded outcomes.</li>
+  </ol>
+  <p>Press <strong>F1</strong> or choose <strong>Help → Manual</strong> to return to this guide. You can
+    keep it open while working. The page and its section links are available offline.</p>
+  <p class="related">Next, <a href="#prescriptions">prepare your own prescription set</a> or
+    <a href="#results">read the results in detail</a>.</p>
+
+  <h2 class="rule" id="prescriptions">2. Create, import, and select prescriptions</h2>
+  <h3 id="edit-sets">Create or edit a set</h3>
+  <ol>
+    <li>Click <strong>New set</strong> in the sidebar. To edit a saved set, select its tab under
+      <strong>Prescriptions</strong> and click <strong>Edit set</strong>.</li>
+    <li>Enter a set name and a positive <strong>α/β (Gy)</strong>. Add at least two prescriptions with
+      <strong>+ Add prescription</strong>. Each row needs a unique name within the set, a positive
+      <strong>Total dose (Gy)</strong>, and a positive integer in <strong>Fractions</strong>. The app
+      calculates the dose per fraction.</li>
+    <li>Enter an observed <strong>Local tumor control (%)</strong> between 0 and 100 where available.
+      Leave missing outcomes blank. For example, enter <code>97.5</code> for 97.5%.</li>
+    <li>Click <strong>Save prescription set</strong>. To remove a set, select its tab and choose
+      <strong>Prescriptions → Delete prescription set</strong>.</li>
+  </ol>
+
+  <h3 id="import-csv">Import a CSV</h3>
+  <ol>
+    <li>Save a UTF-8 CSV with a header and at least two prescriptions for one set. Start with the
+      example below or get the <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/samples/prostate.csv">full prostate CSV on GitHub</a>.</li>
+    <li>Click <strong>Import…</strong>, choose the file, and review the imported rows in the editor.
+      Fill in α/β if the file leaves it blank, then click <strong>Save prescription set</strong>.</li>
+  </ol>
+  <pre>name,total_gy,fractions,prescriptions_set,alpha_beta,is_reference,local_control_pct
+Conventional,78,39,Example,1.5,1,91.6
+Hypofractionated,70,28,Example,1.5,0,99.4
+Schedule with no outcome,80,40,Example,1.5,0,</pre>
+  <table>
+    <thead><tr><th scope="col">Column</th><th scope="col">What to enter</th></tr></thead>
+    <tbody>
+      <tr><td><code>name</code>, <code>total_gy</code>, <code>fractions</code></td><td>Required on every row. Use a unique label, total dose in Gy, and whole fraction count.</td></tr>
+      <tr><td><code>prescriptions_set</code>, <code>alpha_beta</code></td><td>Optional. Use a consistent set name and α/β value wherever repeated. The editor uses the filename when the set name is absent.</td></tr>
+      <tr><td><code>is_reference</code></td><td>Optional. Use <code>1</code> on one row and <code>0</code> or blank on the others.</td></tr>
+      <tr><td><code>local_control_pct</code></td><td>Optional. Enter the observed percentage as a number, or leave the field blank.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 id="included-rows">Choose the rows to fit</h3>
+  <p>The sidebar checkbox selects a set for optimization. In that set's <strong>Prescriptions</strong>
+    tab, the <strong>Include</strong> checkboxes select individual rows. Include at least two per checked
+    set. Use <strong>Include all prescriptions</strong> to check or clear all rows in the viewed set.
+    Edit <strong>α/β (Gy)</strong> in that tab and use <strong>Save α/β</strong> to keep the value for later sessions.</p>
+  <p>To change the comparison line in <a href="#dispersion">EQD2 dispersion</a>, click
+    <strong>Edit set</strong> and select a row in the <strong>Reference</strong> column, then save.
+    The automatic reference uses the first prescription with 2 Gy per fraction. You can choose
+    a row that is excluded from the fit. EQD2 always uses a reference fraction size of 2 Gy.</p>
+  <p class="related">Next, <a href="#optimization">set up the optimization</a>. To reuse a set later,
+    <a href="#export-data">export its checked prescriptions as CSV</a>.</p>
+
+  <h2 class="rule" id="optimization">3. Configure the optimization</h2>
+  <ol>
+    <li>In <strong>Optimization settings</strong>, enter <strong>Search start (Gy)</strong>,
+      <strong>Search end (Gy)</strong>, and a positive <strong>Search step (Gy)</strong>. The app
+      evaluates both endpoints and zero when it falls in the interval. It refines an interior minimum
+      between neighboring grid points.</li>
+    <li>Choose an <strong>Objective function</strong>. The sum of squared deviations (SSE) minimizes
+      squared EQD2 deviations from the mean. Standard deviation (SD) minimizes the sample SD.
+      Range minimizes the difference between the highest and lowest EQD2.</li>
+    <li>Set <strong>Profile tolerance (%)</strong> to control the reported bounds around the selected fit.
+      The tolerance is applied to sample SD for SSE or SD optimization, and to EQD2 range for range
+      optimization. The default is 5%.</li>
+    <li>Click <strong>Run optimization</strong> or press <strong>Ctrl+R</strong>. Each checked set is fitted
+      independently. For longer runs, <strong>Cancel</strong> or <strong>Esc</strong> requests a stop
+      at the next calculation checkpoint.</li>
+  </ol>
+  <p>Enter α/β as a positive value. Positive candidate <em>q</em> uses that value for a standard
+    shoulder, while negative <em>q</em> uses its negative for an inverted shoulder. At <em>q</em> = 0
+    the RD response is linear, so RD BED and EQD2 both equal the total dose. The app reports
+    the minimizing <em>q</em> as D<sub>q</sub>.</p>
+  <p class="related">Next, <a href="#results">check the fitted profile and dose distribution</a>.</p>
+
+  <h2 class="rule" id="results">4. Read the calibration and dose comparisons</h2>
+  <p>The <strong>Calibration summary</strong> shows the chosen α/β, fitted D<sub>q</sub>, objective value,
+    mean EQD2, sample SD, relative SD (RSD), trend measure η, range, and profile bounds for each set.
+    RSD describes the scatter about the mean. η is the absolute change in the fitted EQD2 trend
+    across the observed dose-per-fraction span, expressed relative to mean EQD2.</p>
+  <h3 id="profile">Optimization profile</h3>
+  <p>Use <strong>Results → Optimization profile</strong> to see the selected objective over the search
+    interval. <strong>BOUNDARY</strong> marks a minimum at an endpoint. <strong>Outside search</strong>
+    means a profile-tolerance crossing lies beyond the displayed interval on at least one side.
+    <a href="#optimization">Review the search interval</a> when either status appears.</p>
+  <h3 id="dispersion">EQD2 dispersion</h3>
+  <p>Open <strong>Results → EQD2 dispersion</strong> and use <strong>Optimized set</strong> to choose
+    the set shown. The horizontal axis gives dose per fraction, and the vertical axis gives EQD2.
+    Toggle <strong>Show LQ EQD2</strong>, <strong>Prescription labels</strong>, and
+    <strong>95% confidence intervals</strong> for the model means as needed. To override the comparison
+    line, enter a positive <strong>Reference EQD2 (Gy)</strong> and click <strong>Apply</strong>.
+    Clear the field and click <strong>Apply</strong> to hide the line.</p>
+  <h3 id="analysis-window">Prescription values and summary statistics</h3>
+  <p>Click <strong>Analysis…</strong> after fitting. In the separate analysis window,
+    <strong>Prescription values</strong> lists RD and LQ BED and EQD2 for the included rows, and
+    <strong>Summary &amp; trends</strong> shows model parameters and descriptive statistics.
+    The LQ comparison uses the fitted branch's signed α/β, with the entered positive value used
+    at D<sub>q</sub> = 0. A signed α/β of −2 Gy gives <strong>N/A</strong> for LQ EQD2.
+    At D<sub>q</sub> = 0 the RD sensitization rate is also shown as <strong>N/A</strong>.</p>
+  <p class="related">Continue to <a href="#clinical">clinical evaluation</a>,
+    <a href="#robustness">robustness</a>, or <a href="#exports">export options</a>.</p>
+
+  <h2 class="rule" id="clinical">5. Compare observed local tumor control</h2>
+  <ol>
+    <li><a href="#edit-sets">Enter observed outcomes</a> in the prescription set editor, or
+      <a href="#import-csv">import them</a> in <code>local_control_pct</code>. Check the rows you want
+      to include and run the optimization.</li>
+    <li>Open <strong>Results → Clinical evaluation → Analysis</strong> and choose the
+      <strong>Optimized set</strong>. Review the observation count, means, ranges, and, when defined,
+      the fitted linear trend and R².</li>
+    <li>Open <strong>Plot</strong> within <strong>Clinical evaluation</strong>. Each included row with
+      an outcome contributes a point at its fitted RD EQD2 and observed local control. All included
+      prescriptions contribute to D<sub>q</sub> through dose and fraction count.</li>
+  </ol>
+  <p>The analysis compares the RD and LQ EQD2 spans for the same rows with outcomes. When a compact
+    majority subgroup meets the cluster rule, a shaded rectangle encloses it and the analysis reports
+    its spans separately.</p>
+  <p>When the beta fit is available, <strong>Fitted beta mean</strong> shows the fitted conditional mean
+    and <strong>95% fitted beta interval</strong> shows the fitted 2.5th and 97.5th percentiles of local
+    control. Check the fit status in <strong>Analysis</strong>. A dose-dependent fit needs at least four
+    observations with variation in EQD2 and local control. At constant EQD2, an intercept-only fit needs
+    at least three varying outcomes.</p>
+  <p class="related">See <a href="#save-plots">how to save the clinical figure</a> or
+    <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MATHEMATICS.md#enclosing-rectangles-and-clusters">read the cluster rule and span definitions on GitHub</a>.</p>
+
+  <h2 class="rule" id="robustness">6. Run robustness and permutation analyses</h2>
+  <h3 id="sensitivity">Leave-one-out recalibration and α/β sensitivity</h3>
+  <ol>
+    <li>In <strong>Results → Robustness</strong>, select the <strong>Optimized set</strong>.
+      Enter one or more comma-separated positive α/β values in Gy and click
+      <strong>Run robustness analysis</strong>.</li>
+    <li>Open <strong>Leave-one-out recalibration</strong> for a set with at least three included
+      prescriptions. Each row gives the refitted D<sub>q</sub> after one prescription is omitted,
+      the mean RD EQD2 of the retained prescriptions, and the omitted prescription's EQD2 and deviation
+      at that fit. The summary reports the root mean square of the held-out deviations.</li>
+    <li>Open <strong>α/β sensitivity</strong> to compare D<sub>q</sub> and EQD2 statistics across
+      the α/β values you entered. When dose per fraction varies, the robustness view also reports
+      the D<sub>q</sub> that makes the EQD2 trend closest to horizontal within the search interval.</li>
+  </ol>
+  <h3 id="permutation">Permutation test for EQD2 dispersion</h3>
+  <ol>
+    <li>Open <strong>Robustness → Permutation test</strong>. Choose <strong>Automatic</strong>,
+      <strong>Exact</strong>, or <strong>Monte Carlo</strong>. Automatic enumerates up to two million
+      distinct assignments and samples when there are more. For a sampled run, enter a positive
+      <strong>Monte Carlo samples</strong> count. The default is 10,000.</li>
+    <li>Click <strong>Run permutation test</strong>. The app reassigns fraction counts to total doses,
+      recalibrates under the original settings, and compares the optimized sample SD with the
+      observed SD. For long exact runs, you can cancel from the progress window.</li>
+    <li>Read the method, observed SD, qualifying assignments, and lower-tail <em>p</em>-value.
+      The count includes assignments with an SD at or below the observed SD.</li>
+  </ol>
+  <p class="related">To include the test result in your output, <a href="#report">export a complete report</a>
+    or <a href="#export-data">export result tables</a>.</p>
+
+  <h2 class="rule" id="exports">7. Save plots, data, and reports</h2>
+  <h3 id="save-plots">Save or print a figure</h3>
+  <ol>
+    <li>Show the plot you want to output. For a clinical figure, choose
+      <strong>Clinical evaluation → Plot</strong>.</li>
+    <li>Choose <strong>File → Save plot…</strong> (<strong>Ctrl+S</strong>) or
+      <strong>File → Print plot…</strong> (<strong>Ctrl+P</strong>).</li>
+    <li>Use <strong>Output</strong> for file type, size, resolution, and cropping.
+      Use <strong>Titles &amp; axes</strong>, <strong>Typography</strong>, and
+      <strong>Appearance</strong> for text, limits, fonts, legend, grid, and styling.
+      Leave axis limits blank for automatic scaling. Review the live preview as you edit.</li>
+    <li>Use <strong>Plot-specific</strong> for figure overlays. The profile controls objective
+      curves, minima, and bounds. Dispersion controls RD and LQ trends, means, reference line,
+      RD SD band, and trend equations. Clinical controls the observed mean, linear fit, cluster,
+      and fitted beta overlays.</li>
+    <li>Click <strong>Save plot…</strong> to choose the output file, or <strong>Print plot…</strong>
+      to open the system print dialog. Linux printing uses GTK 3 and Cairo.</li>
+  </ol>
+  <p><strong>Apply to all plots</strong> copies shared settings to the three plots and keeps the
+    dialog open. Each plot retains its own title, axis labels, and figure-specific controls.
+    For changes to selected shared settings, use <strong>Edit → Standardize plots…</strong>.
+    <strong>Factory defaults</strong> restores the active plot's defaults. The default output
+    is a 7 × 5.3 in PDF at 600 ppi, with Computer Modern and no cropping.</p>
+  <h3 id="export-data">Export tables or a reusable prescription set</h3>
+  <ul>
+    <li><strong>File → Export results…</strong> exports tables for the current or all optimized sets
+      in CSV, Excel, TSV, JSON, or LaTeX. Include the optimization grid and calculated robustness
+      results as needed. Completed permutation results are included for their sets.</li>
+    <li><strong>Prescriptions → Export prescription set…</strong> exports the checked rows of the
+      viewed set in CSV, Excel, or JSON with the current α/β and recorded outcomes.
+      Choose CSV for <a href="#import-csv">re-import</a> and keep the reference row checked to
+      preserve its marker.</li>
+  </ul>
+  <h3 id="report">Export a complete report</h3>
+  <p>Select the intended <strong>Optimized set</strong> and choose
+    <strong>File → Export complete report…</strong>. Choose Word, PDF, or LaTeX and click
+    <strong>Export…</strong>. The report covers prescriptions, calibration, EQD2 agreement,
+    robustness, and clinical evaluation where data are available. It uses the completed
+    <a href="#permutation">permutation test</a> or runs Automatic during export.</p>
+  <p>Word and PDF embed figures. For LaTeX, select a parent folder. The app creates a subfolder
+    with <code>CompleteResultsReport.tex</code> and its vector PDF figures.</p>
+
+  <h2 class="rule" id="troubleshooting">Troubleshooting</h2>
+  <table>
+    <thead><tr><th scope="col">What you see</th><th scope="col">What to check</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Run optimization</strong> is disabled</td><td>Check a set in the sidebar and
+        <a href="#included-rows">include at least two rows</a> in each checked set.</td></tr>
+      <tr><td>Results are cleared after an edit</td><td>Changes to selected sets, inputs, or search settings
+        invalidate the old fit. Click <strong>Run optimization</strong> again.</td></tr>
+      <tr><td>The search grid has too many points</td><td>Increase <strong>Search step (Gy)</strong>
+        or narrow the <a href="#optimization">search interval</a>.</td></tr>
+      <tr><td>Clinical analysis has no points</td><td>Check that the chosen set has included rows with
+        recorded <a href="#clinical">local control percentages</a> and rerun the fit after editing.</td></tr>
+      <tr><td><strong>Save plot…</strong> or <strong>Print plot…</strong> is disabled</td><td>Switch
+        to the figure you want. In <strong>Clinical evaluation</strong>, select <strong>Plot</strong>.</td></tr>
+      <tr><td>Part of a panel is out of view</td><td>Drag the workspace dividers to resize the sidebar
+        and its panels. Scroll within the list, table, form, or analysis summary.</td></tr>
+    </tbody>
+  </table>
+  <p><strong>Ctrl+N</strong> creates a set, <strong>Ctrl+O</strong> opens CSV import, and
+    <strong>F1</strong> opens the manual.</p>
+
+  <h2 class="rule" id="batch">Run in batch mode</h2>
+  <p>From a Python installation, use <code>rd-eqd2-optimizer</code>. To run from the source
+    checkout, substitute <code>python rd_eqd2_optimizer.py</code>.</p>
+  <pre>rd-eqd2-optimizer --batch --dataset prostate --out results/prostate
+rd-eqd2-optimizer --batch --csv samples/prostate.csv --out results/csv
+rd-eqd2-optimizer --batch --set "Prostate — 10 prescriptions" --out results/saved</pre>
+  <p>Batch mode fits all prescriptions in the chosen set, using its α/β. A CSV without
+    <code>alpha_beta</code> uses 1.5 Gy. Override it with <code>--ab</code>, set profile tolerance
+    with <code>--bound-pct</code>, or use <code>--method sse</code>, <code>--method sd</code>, or
+    <code>--method range</code>. Run <code>rd-eqd2-optimizer --help</code> for all arguments.</p>
+  <p>The output folder contains the optimization grid, fitted per-prescription EQD2 and recorded
+    outcomes, and the profile image. Use the desktop <a href="#clinical">clinical</a> and
+    <a href="#robustness">robustness</a> views for those analyses.</p>
+
+  <h2 class="rule" id="saved-data">Find or back up saved data</h2>
+  <p>The desktop and Python versions use the same default folder for your user account.
+    On Windows it is <code>%USERPROFILE%\.rd_dq_optimizer</code>. On macOS and Linux it is
+    <code>~/.rd_dq_optimizer</code>.</p>
+  <ul>
+    <li><code>prescriptions.sqlite3</code> stores prescription sets, α/β, reference choices,
+      and local control values. Close the app before copying this file as a backup.</li>
+    <li><code>plot_settings.json</code> stores figure preferences.</li>
+    <li><code>application.log</code> holds console output from windowed builds without a console.</li>
+  </ul>
+  <p>Use <code>--db</code> or set <code>RD_DQ_DB_PATH</code> to open a different database.</p>
+  <p class="related"><a href="#contents">Back to contents</a> ·
+    <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MATHEMATICS.md">Model and calculations on GitHub</a></p>
+</main>
+</body>
+</html>
