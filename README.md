@@ -44,5 +44,6 @@ python rd_eqd2_optimizer.py
 - [Model and calculations](MATHEMATICS.md) describes the equations, optimization, and statistics used by the app.
 - [Build desktop packages](BUILDING.md) explains local builds and releases.
 - [Original Resilience–Depletion article in *Medical Physics*](https://aapm.onlinelibrary.wiley.com/doi/10.1002/mp.70490) gives the published model and BED derivation.
+- [Determining the Resilience–Depletion Parameters for BED Calculations Across the Full Fractionation Range in Prostate Cancer Using Established Radiotherapy Prescriptions](https://joliverapps.github.io/Resilience-Depletion_Params_for_Prostate_Cancer/) describes the calibration behind the ten-prescription prostate preset.
 
 RD EQD2 Optimizer is distributed under the [MIT License](LICENSE).

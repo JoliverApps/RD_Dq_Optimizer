@@ -2,6 +2,8 @@
 
 RD EQD2 Optimizer fits the Resilience–Depletion (RD) shoulder displacement Dq by comparing the equivalent doses of selected radiotherapy prescriptions. The running parameter is q, and its value at the selected minimum is reported as Dq. The survival model and BED formalism are described in J. Manuel Oliveira, *Resilience–depletion hypothesis: Unifying BED from conventional to ablative radiotherapy*, *Medical Physics* 53(5), e70490 (2026). [Published article](https://aapm.onlinelibrary.wiley.com/doi/10.1002/mp.70490)
 
+The calibration and clinical evaluation behind the ten-prescription prostate preset are described in [Determining the Resilience–Depletion Parameters for BED Calculations Across the Full Fractionation Range in Prostate Cancer Using Established Radiotherapy Prescriptions](https://joliverapps.github.io/Resilience-Depletion_Params_for_Prostate_Cancer/).
+
 ## RD survival law
 
 For an acute dose x, the cumulative hazard and surviving fraction are
