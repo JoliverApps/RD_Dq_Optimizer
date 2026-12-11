@@ -1771,9 +1771,12 @@ def check_gui(app, db_path, result):
                 clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
                                      and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
                 assert len(clinical_overlays) == len(app.CLINICAL_OVERLAYS)
+                trend_label = app.CLINICAL_OVERLAYS["show_clinical_trend"]
                 for control in clinical_overlays:
-                    assert control.instate(["selected"])
-                    control.invoke()
+                    expect_selected = control.cget("text") != trend_label
+                    assert control.instate(["selected"]) == expect_selected
+                    if expect_selected:
+                        control.invoke()
                 updated_preview = preview_image(output, initial_preview)
                 assert not save_path.exists()
                 with patch.object(filedialog, "asksaveasfilename", return_value=""):
@@ -1792,7 +1795,8 @@ def check_gui(app, db_path, result):
                                      and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
                 assert all(w.instate(["!selected"]) for w in clinical_overlays)
                 button("Factory defaults", output).invoke()
-                assert all(w.instate(["selected"]) for w in clinical_overlays)
+                for control in clinical_overlays:
+                    assert control.instate(["selected"]) == (control.cget("text") != trend_label)
                 assert output_field(output, "File format").get() == "PDF"
                 assert output_field(output, "Raster resolution (ppi)").get() == "600"
                 assert output_field(output, "Font family").get() == "Computer Modern"
