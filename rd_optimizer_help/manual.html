@@ -79,7 +79,8 @@
       <strong>Total dose (Gy)</strong>, and a positive integer in <strong>Fractions</strong>. The app
       calculates the dose per fraction.</li>
     <li>Enter an observed <strong>Local tumor control (%)</strong> between 0 and 100 where available.
-      Leave missing outcomes blank. For example, enter <code>97.5</code> for 97.5%.</li>
+      Choose the outcome you want to compare and enter one percentage per prescription.
+      Leave missing outcomes blank.</li>
     <li>Click <strong>Save prescription set</strong>. To remove a set, select its tab and choose
       <strong>Prescriptions → Delete prescription set</strong>.</li>
   </ol>
@@ -157,9 +158,12 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     line, enter a positive <strong>Reference EQD2 (Gy)</strong> and click <strong>Apply</strong>.
     Clear the field and click <strong>Apply</strong> to hide the line.</p>
   <h3 id="analysis-window">Prescription values and summary statistics</h3>
-  <p>Click <strong>Analysis…</strong> after fitting. In the separate analysis window,
-    <strong>Prescription values</strong> lists RD and LQ BED and EQD2 for the included rows, and
-    <strong>Summary &amp; trends</strong> shows model parameters and descriptive statistics.
+  <p>Under <strong>Results → EQD2 dispersion</strong>, open <strong>Prescription values</strong>
+    for RD and LQ BED and EQD2 by schedule. Prescriptions are represented as
+    (<var>D</var>, <var>n</var>), with total dose <var>D</var> in Gy and <var>n</var> fractions.
+    The table also gives the calculated dose per fraction <var>d</var> = <var>D</var>/<var>n</var>.
+    Open <strong>Summary &amp; trends</strong> for RD descriptors, mean, sample SD, RSD,
+    EQD2 range, and the least-squares trend.
     The LQ comparison uses the fitted branch's signed α/β, with the entered positive value used
     at D<sub>q</sub> = 0. A signed α/β of −2 Gy gives <strong>N/A</strong> for LQ EQD2.
     At D<sub>q</sub> = 0 the RD sensitization rate is also shown as <strong>N/A</strong>.</p>
@@ -171,6 +175,9 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li><a href="#edit-sets">Enter observed outcomes</a> in the prescription set editor, or
       <a href="#import-csv">import them</a> in <code>local_control_pct</code>. Check the rows you want
       to include and run the optimization.</li>
+    <li>Open <strong>Observations</strong> within <strong>Clinical evaluation</strong> to see
+      the recorded percentage paired with each prescription's RD EQD2, identified by its total dose
+      and fraction count.</li>
     <li>Open <strong>Results → Clinical evaluation → Analysis</strong> and choose the
       <strong>Optimized set</strong>. Review the observation count, means, ranges, and, when defined,
       the fitted linear trend and R².</li>
@@ -197,11 +204,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       <strong>Run robustness analysis</strong>.</li>
     <li>Open <strong>Leave-one-out recalibration</strong> for a set with at least three included
       prescriptions. Each row gives the refitted D<sub>q</sub> after one prescription is omitted,
-      the mean RD EQD2 of the retained prescriptions, and the omitted prescription's EQD2 and deviation
-      at that fit. The summary reports the root mean square of the held-out deviations.</li>
+      the retained mean RD EQD2 and the omitted prescription's deviation at that fit.
+      The summary gives the held-out RMSE, the number within two sample SDs, and the largest
+      standardized deviation when defined.</li>
     <li>Open <strong>α/β sensitivity</strong> to compare D<sub>q</sub> and EQD2 statistics across
-      the α/β values you entered. When dose per fraction varies, the robustness view also reports
-      the D<sub>q</sub> that makes the EQD2 trend closest to horizontal within the search interval.</li>
+      the α/β values you entered.</li>
   </ol>
   <h3 id="permutation">Permutation test for EQD2 dispersion</h3>
   <ol>
@@ -209,9 +216,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       <strong>Exact</strong>, or <strong>Monte Carlo</strong>. Automatic enumerates up to two million
       distinct assignments and samples when there are more. For a sampled run, enter a positive
       <strong>Monte Carlo samples</strong> count. The default is 10,000.</li>
-    <li>Click <strong>Run permutation test</strong>. The app reassigns fraction counts to total doses,
-      recalibrates under the original settings, and compares the optimized sample SD with the
-      observed SD. For long exact runs, you can cancel from the progress window.</li>
+    <li>Click <strong>Run permutation test</strong>. The app holds total doses fixed, reassigns
+      fraction counts, and calculates <var>d</var> = <var>D</var>/<var>n</var> for each trial prescription.
+      It evaluates the
+      reoptimized sample SD against the observed SD under the original settings. Use
+      <strong>Cancel</strong> in the progress window to stop a long run.</li>
     <li>Read the method, observed SD, qualifying assignments, and lower-tail <em>p</em>-value.
       The count includes assignments with an SD at or below the observed SD.</li>
   </ol>
@@ -254,9 +263,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <h3 id="report">Export a complete report</h3>
   <p>Select the intended <strong>Optimized set</strong> and choose
     <strong>File → Export complete report…</strong>. Choose Word, PDF, or LaTeX and click
-    <strong>Export…</strong>. The report covers prescriptions, calibration, EQD2 agreement,
-    robustness, and clinical evaluation where data are available. It uses the completed
-    <a href="#permutation">permutation test</a> or runs Automatic during export.</p>
+    <strong>Export…</strong>. The report includes prescription values, calibration descriptors,
+    EQD2 dispersion, the optimization profile, leave-one-out recalibration and RMSE, and α/β
+    sensitivity. For sets with recorded local control, it adds the observation table and plot,
+    the observed ranges, and the RD and LQ span comparison when defined.
+    It uses a completed <a href="#permutation">permutation test</a> or runs Automatic during export.</p>
   <p>Word and PDF embed figures. For LaTeX, select a parent folder. The app creates a subfolder
     with <code>CompleteResultsReport.tex</code> and its vector PDF figures.</p>
 
@@ -273,7 +284,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       <tr><td>Clinical analysis has no points</td><td>Check that the chosen set has included rows with
         recorded <a href="#clinical">local control percentages</a> and rerun the fit after editing.</td></tr>
       <tr><td><strong>Save plot…</strong> or <strong>Print plot…</strong> is disabled</td><td>Switch
-        to the figure you want. In <strong>Clinical evaluation</strong>, select <strong>Plot</strong>.</td></tr>
+        to the figure you want. In <strong>EQD2 dispersion</strong> or <strong>Clinical evaluation</strong>,
+        select <strong>Plot</strong>.</td></tr>
       <tr><td>Part of a panel is out of view</td><td>Drag the workspace dividers to resize the sidebar
         and its panels. Scroll within the list, table, form, or analysis summary.</td></tr>
     </tbody>

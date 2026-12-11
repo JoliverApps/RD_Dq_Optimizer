@@ -1937,6 +1937,24 @@ def _clinical_eqd2_spans(points, rows):
             "lq_rd_span_ratio": lq / rd if lq is not None and rd > 0 else None}
 
 
+def _fractionation_pair(total_gy, fractions):
+    return f"({total_gy:.12g}, {fractions})"
+
+
+def _clinical_observation_rows(clinical):
+    if clinical is None:
+        return []
+    return [
+        {
+            "prescription": row["prescription"],
+            "fractionation": _fractionation_pair(row["D_Gy"], row["n"]),
+            "RD_EQD2_Gy": row["RD_EQD2_Gy"],
+            "local_control_pct": row["local_control_pct"],
+        }
+        for row in clinical["observations"]
+    ]
+
+
 def clinical_evaluation(analysis, progress=None):
     """Describe observed local control against RD EQD2 at the calibrated parameters."""
     _report_progress(progress, 0, "Summarizing observed local control")
@@ -2282,15 +2300,27 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
             dq = detail["D_q"]
             retained = detail["models"]["RD"]
             held_out_eqd2 = float(evaluate(a["input_alpha_beta"], np.array([dq]), rows)[0, omitted])
+            prescription = rows[omitted]
+            deviation = held_out_eqd2 - retained["mean"]
             held_out.append(
                 {
-                    "omitted_prescription": rows[omitted].name,
+                    "omitted_prescription": prescription.name,
+                    "fractionation": _fractionation_pair(
+                        prescription.total_gy, prescription.fractions
+                    ),
                     "D_q_Gy": dq,
                     "mean_EQD2_Gy": retained["mean"],
+                    "sample_SD_Gy": retained["SD"],
                     "RSD_percent": retained["RSD"],
                     "eta_percent": retained["eta"],
                     "held_out_EQD2_Gy": held_out_eqd2,
-                    "held_out_deviation_Gy": held_out_eqd2 - retained["mean"],
+                    "held_out_deviation_Gy": deviation,
+                    "absolute_deviation_in_SD": (
+                        abs(deviation) / retained["SD"] if retained["SD"] > 0 else None
+                    ),
+                    "absolute_deviation_percent": (
+                        100 * abs(deviation) / abs(retained["mean"]) if retained["mean"] else None
+                    ),
                     "boundary": detail["boundary"],
                 }
             )
@@ -2344,15 +2374,36 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
             "absolute_slope": slope(qflat),
         }
     _report_progress(progress, 1, "Robustness analysis complete")
+    deviations = [row["held_out_deviation_Gy"] for row in held_out]
+    standardized = [row for row in held_out if row["absolute_deviation_in_SD"] is not None]
+    largest = max(standardized, key=lambda row: row["absolute_deviation_in_SD"], default=None)
     a["robustness"] = {
         "leave_one_out": held_out,
         "alpha_beta_sensitivity": sensitivity,
         "horizontal_trend": flat,
-        "held_out_RMSE_Gy": math.sqrt(np.mean([p["held_out_deviation_Gy"] ** 2 for p in held_out]))
-        if held_out
-        else None,
+        "held_out_RMSE_Gy": math.sqrt(np.mean(np.square(deviations))) if deviations else None,
+        "within_two_SD": sum(
+            abs(row["held_out_deviation_Gy"]) <= 2 * row["sample_SD_Gy"] for row in held_out
+        ),
+        "largest_standardized_deviation": largest,
     }
     return a["robustness"]
+
+
+def _leave_one_out_agreement(robustness):
+    rows = robustness["leave_one_out"]
+    if not rows:
+        return ""
+    text = (f"{robustness['within_two_SD']} of {len(rows)} held-out EQD2 values were within "
+            "two sample SDs of the respective retained-set means.")
+    largest = robustness["largest_standardized_deviation"]
+    if largest is not None:
+        pct = largest["absolute_deviation_percent"]
+        maximum = f"{largest['absolute_deviation_in_SD']:.2f} sample SDs"
+        if pct is not None:
+            maximum += f", or {pct:.2f}% of the corresponding predicted mean"
+        return f"{text} The largest standardized deviation was {maximum}."
+    return text
 
 
 def _filename_stem(name):
@@ -2437,9 +2488,11 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         rows = clinical_basic_summary(clinical)
         rows.append(("Beta distribution fit", clinical_beta_summary(clinical)))
         tables["clinical_evaluation"] = [{"metric": key, "value": value} for key, value in rows]
+        tables["clinical_observations"] = _clinical_observation_rows(clinical)
     if a["robustness"]:
         tables.update({k: v for k, v in a["robustness"].items() if isinstance(v, list)})
-        robust_summary = {"held_out_RMSE_Gy": a["robustness"]["held_out_RMSE_Gy"]}
+        robust_summary = {"held_out_RMSE_Gy": a["robustness"]["held_out_RMSE_Gy"],
+                          "within_two_SD": a["robustness"]["within_two_SD"]}
         robust_summary.update(a["robustness"]["horizontal_trend"] or {})
         tables["robustness_summary"] = [
             {"metric": k, "value": v} for k, v in robust_summary.items()
@@ -2536,12 +2589,62 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
 
 
 REPORT_FORMATS = {"Word": ".docx", "PDF": ".pdf", "LaTeX": ".tex"}
+CALCULATOR_URL = "https://joliverapps.github.io/Unified-BED-Calculator/"
+OPTIMIZER_URL = "https://github.com/JoliverApps/RD_Dq_Optimizer"
 
 
 def _report_number(value, digits=2, *, signed=False):
     if value is None or not math.isfinite(value):
         return "N/A"
     return f"{value:{'+' if signed else ''}.{digits}f}"
+
+
+def _clinical_span_text(clinical, label):
+    ratio = clinical["lq_rd_span_ratio"]
+    if ratio is None:
+        return ""
+    low, high = clinical["minimum"], clinical["maximum"]
+    return (f"Over the observed local-control range of {low[1]:.1f}–{high[1]:.1f}% "
+            f"for {label}, the RD EQD2 span was {clinical['rd_span']:.2f} Gy and "
+            f"the LQ span was {clinical['lq_span']:.2f} Gy, or {ratio:.1f} times the RD span.")
+
+
+def _clinical_report_blocks(detail, figure):
+    blocks = [("heading", "Clinical Evaluation")]
+    clinical = detail["clinical"]
+    if clinical is None:
+        return blocks + [("text", "The selected prescriptions have no recorded local tumor control rates.")]
+    observations = _clinical_observation_rows(clinical)
+    count = len(observations)
+    mean, low, high = (clinical[key] for key in ("mean", "minimum", "maximum"))
+    blocks.extend([
+        ("text", f"Observed local tumor control was available for {count} of the "
+         f"{len(detail['prescriptions'])} selected prescriptions. Their mean RD EQD2 was "
+         f"{mean[0]:.2f} Gy (range {low[0]:.2f}–{high[0]:.2f} Gy), and their mean local control "
+         f"was {mean[1]:.2f}% (range {low[1]:.1f}–{high[1]:.1f}%)."),
+        ("table", "Recorded local tumor control and fitted RD EQD2. The prescription pair "
+         "(D, n) gives the total dose in Gy and the number of fractions.",
+         ("Prescription", "(D, n)", "RD EQD2 (Gy)", "Local tumor control (%)"),
+         [(row["prescription"], row["fractionation"], _report_number(row["RD_EQD2_Gy"]),
+           _report_number(row["local_control_pct"], 1)) for row in observations]
+         + [("Mean", "", _report_number(mean[0]), _report_number(mean[1]))]),
+    ])
+    cluster = clinical["cluster"]
+    if figure is not None:
+        caption = ("Observed local tumor control versus fitted RD EQD2. Circles mark the "
+                   "recorded observations. Labels give total dose in Gy and number of fractions. "
+                   f"The dotted line marks mean local control ({mean[1]:.2f}%).")
+        if cluster is not None:
+            cluster_low, cluster_high = cluster["minimum"], cluster["maximum"]
+            caption += (f" The shaded rectangle encloses {len(cluster['indices'])} prescriptions "
+                        f"at {cluster_low[0]:.2f}–{cluster_high[0]:.2f} Gy RD EQD2 and "
+                        f"{cluster_low[1]:.1f}–{cluster_high[1]:.1f}% local control.")
+        blocks.append(("figure", figure, caption))
+    for summary, label in ((clinical, "all recorded prescriptions"), (cluster, "the cluster")):
+        sentence = _clinical_span_text(summary, label) if summary else ""
+        if sentence:
+            blocks.append(("text", sentence))
+    return blocks
 
 
 def _results_report_blocks(detail, figures):
@@ -2551,21 +2654,22 @@ def _results_report_blocks(detail, figures):
     rows = detail["prescriptions"]
     rd = detail["models"]["RD"]
     n = len(rows)
-    m = sum(row["local_control_pct"] is not None for row in rows)
     doses = [row["d_Gy"] for row in rows]
     beds = [row["RD_BED_Gy"] for row in rows]
     number = _report_number
-    calibration = f"RD used Dq = {detail['D_q']:.4f} Gy at α/β = {detail['alpha_beta']:g} Gy."
+    calibration = (f"Both models used α/β = {detail['alpha_beta']:g} Gy. "
+                   f"RD used Dq = {detail['D_q']:.4f} Gy.")
     blocks = [
         ("title", "Results"),
         ("heading", "Selected Prescription Set"),
-        ("text", f"{n} prescriptions were selected for {detail['name']}, among which {m} "
-         f"had a recorded local tumor control rate. Doses per fraction ranged from "
-         f"{min(doses):.2f} to {max(doses):.2f} Gy."),
+        ("text", f"{n} prescriptions were selected for {detail['name']}. "
+         f"Doses per fraction ranged from {min(doses):.2f} to {max(doses):.2f} Gy. "
+         "The prescription table gives total dose (D), fraction count (n), "
+         "dose per fraction (d), RD and LQ EQD2, and RD BED."),
         ("heading", "Determination of Dq and EQD2 Agreement"),
         ("table", f"Selected prescriptions and their RD and LQ EQD2 and RD BED. {calibration}",
-         ("Prescription", "Total dose (Gy)", "n", "Dose per fraction (Gy)", "RD EQD2 (Gy)", "LQ EQD2 (Gy)", "RD BED (Gy)"),
-         [(p["prescription"], number(p["D_Gy"]), str(p["n"]), number(p["d_Gy"]),
+         ("Prescription", "D (Gy)", "n", "d (Gy)", "RD EQD2 (Gy)", "LQ EQD2 (Gy)", "RD BED (Gy)"),
+         [(p["prescription"], f"{p['D_Gy']:.12g}", str(p["n"]), number(p["d_Gy"]),
            number(p["RD_EQD2_Gy"]), number(p["LQ_EQD2_Gy"]), number(p["RD_BED_Gy"])) for p in rows]
          + [("Mean ± SD", "", "", "", f"{rd['mean']:.2f} ± {rd['SD']:.2f}",
              f"{number(detail['models']['LQ']['mean'])} ± {number(detail['models']['LQ']['SD'])}"
@@ -2573,10 +2677,10 @@ def _results_report_blocks(detail, figures):
              f"{mean(beds):.2f} ± {stdev(beds):.2f}")]),
     ]
     result = detail["source_result"]
-    metric, criterion = {
-        "sse": ("sse", "sum of squared deviations (SSE)"),
-        "sd": ("sample_sd", "sample standard deviation"),
-        "range": ("spread", "range"),
+    metric, criterion, objective_label = {
+        "sse": ("sse", "sum of squared deviations (SSE)", "SSE"),
+        "sd": ("sample_sd", "sample standard deviation", "sample SD"),
+        "range": ("spread", "range", "range"),
     }[detail["method"]]
     objective_unit = "Gy²" if metric == "sse" else "Gy"
     boundary_note = " The minimum was at a search endpoint." if detail["boundary"] else ""
@@ -2592,11 +2696,25 @@ def _results_report_blocks(detail, figures):
         f"{rd['SD']:.2f} Gy, and an RSD of {rd['RSD']:.2f}%, with values ranging from "
         f"{rd['minimum']:.2f} to {rd['maximum']:.2f} Gy, and the {test_name} yielded "
         f"p = {_permutation_p_text(permutation)}.{boundary_note}"))
+    assignments = permutation["evaluated_assignments"]
+    hits = permutation["qualifying_assignments"]
+    search = (f"Each assignment used the original trial-q search from {result['search_start']:g} "
+              f"to {result['search_end']:g} Gy in {result['search_step']:g} Gy increments.")
+    blocks.append(("text",
+        "The permutation test held total doses fixed, reassigned fraction counts, and compared "
+        "the reoptimized sample SD with the observed sample SD. "
+        f"{hits:,} of {assignments:,} "
+        f"{'distinct assignments' if permutation['method'] == 'Exact' else 'Monte Carlo draws'} "
+        f"had sample SD at or below the observed value. {search}"))
     blocks.append(("figure", figures["dispersion"],
-        "EQD2 versus dose per fraction. Blue circles show RD values and the shaded band "
-        "shows the RD mean ± one sample SD."
-        + (" Orange squares show LQ values." if detail["models"]["LQ"]["mean"] is not None else "")
-        + (" The gold line marks the selected reference." if detail["reference"] is not None else "")))
+        "EQD2 versus dose per fraction. Blue circles show RD values, the solid blue line marks "
+        "the RD mean, and the shaded band extends one sample SD on either side."
+        + (" The dotted black line shows the RD trend." if rd["slope"] is not None else "")
+        + (" Open orange squares show LQ values, and the dash-dotted orange line marks the LQ mean."
+           if detail["models"]["LQ"]["mean"] is not None else "")
+        + (" The dotted orange line shows the LQ trend." if detail["models"]["LQ"]["slope"] is not None else "")
+        + (" The dashed gold line marks the conventional reference."
+           if detail["reference"] is not None else "")))
     if rd["slope"] is not None:
         trend = f"{rd['intercept']:.4f} {number(rd['slope'], 5, signed=True)}"
         blocks.extend([
@@ -2610,7 +2728,8 @@ def _results_report_blocks(detail, figures):
     blocks.append(("table", f"RD descriptors and EQD2 distribution. {calibration}", ("Quantity", "Value"), [
         ("Number of prescriptions", str(n)), ("Dq (Gy)", number(detail["D_q"], 4)),
         ("Resilience r", number(detail["r"], 4)), ("Sensitization rate s (Gy⁻¹)", number(detail["s"], 4)),
-        (f"Minimum objective ({objective_unit})", number(result[metric][result["idx"]], 4)),
+        (f"Minimum {objective_label} ({objective_unit})",
+         number(result[metric][result["idx"]])),
         ("Mean EQD2 (Gy)", number(rd["mean"])), ("Sample SD (Gy)", number(rd["SD"])),
         ("RSD (%)", number(rd["RSD"])), ("Minimum EQD2 (Gy)", number(rd["minimum"])),
         ("Maximum EQD2 (Gy)", number(rd["maximum"])), ("EQD2 span (Gy)", number(rd["full_range"])),
@@ -2648,50 +2767,58 @@ def _results_report_blocks(detail, figures):
         deviations = [row["held_out_deviation_Gy"] for row in held_out]
         blocks.extend([
             ("text", f"Leave-one-out fits gave Dq values from {omitted['D_q_Gy']:.4f} Gy "
-             f"when omitting {omitted['omitted_prescription']} to {highest['D_q_Gy']:.4f} Gy "
-             f"when omitting {highest['omitted_prescription']}. RSD ranged from "
+             f"when omitting {omitted['omitted_prescription']} {omitted['fractionation']} to "
+             f"{highest['D_q_Gy']:.4f} Gy when omitting {highest['omitted_prescription']} "
+             f"{highest['fractionation']}. RSD ranged from "
              f"{min(row['RSD_percent'] for row in held_out):.2f}% to "
              f"{max(row['RSD_percent'] for row in held_out):.2f}%{eta_range}. Held-out EQD2 "
              f"deviations ranged from {min(deviations):+.2f} to {max(deviations):+.2f} Gy, "
              f"with an overall RMSE of {number(robust['held_out_RMSE_Gy'])} Gy."),
-            ("table", "Leave-one-out recalibration. Mean EQD2 uses the retained prescriptions. "
-             "The deviation is the omitted prescription's EQD2 minus that mean, "
+            ("table", "Leave-one-out recalibration. Omitted prescriptions are given as (D, n). "
+             "The deviation e_i is the omitted prescription's EQD2 minus the retained-set mean, "
              "both evaluated at the recalibrated Dq.",
-             ("Omitted prescription", "Dq (Gy)", "Mean EQD2 (Gy)", "RSD (%)", "η (%)",
-              "Held-out deviation (Gy)"),
-             [(row["omitted_prescription"], number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
+             ("Omitted prescription (D, n)", "Dq (Gy)", "Retained mean EQD2 (Gy)", "RSD (%)", "η (%)",
+              "e_i (Gy)"),
+             [(f"{row['omitted_prescription']} {row['fractionation']}",
+               number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
                number(row["RSD_percent"]), number(row["eta_percent"], 3),
                number(row["held_out_deviation_Gy"], signed=True))
               for row in held_out]),
+            ("text", _leave_one_out_agreement(robust)),
         ])
     else:
         blocks.append(("text", "Leave-one-out recalibration requires at least three prescriptions."))
+    sensitivity = robust["alpha_beta_sensitivity"]
+    alternatives = [row for row in sensitivity if not math.isclose(
+        row["alpha_beta_Gy"], detail["input_alpha_beta"]
+    )]
+    if alternatives:
+        results = [
+            f"At α/β = {row['alpha_beta_Gy']:g} Gy, Dq was {row['D_q_Gy']:.4f} Gy, "
+            f"RSD was {number(row['RSD_percent'])}%"
+            + (f", and η was {number(row['eta_percent'], 3)}%."
+               if row["eta_percent"] is not None else ".")
+            for row in alternatives
+        ]
+        blocks.append(("text", " ".join(results)))
     blocks.append(("table", "Sensitivity to the input α/β.",
         ("Input α/β (Gy)", "Dq (Gy)", "Mean EQD2 (Gy)", "RSD (%)", "η (%)"),
         [(number(row["alpha_beta_Gy"]), number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
           number(row["RSD_percent"]), number(row["eta_percent"], 3))
-         for row in robust["alpha_beta_sensitivity"]]))
-    if robust["horizontal_trend"]:
-        flat = robust["horizontal_trend"]
-        blocks.append(("text", f"Minimizing the absolute EQD2 trend slope gave "
-                       f"Dq = {flat['q_flat_Gy']:.4f} Gy with a sample SD of {flat['SD_Gy']:.2f} Gy."))
-    blocks.append(("heading", "Clinical Evaluation"))
-    if "clinical" in figures:
-        clinical = detail["clinical"]
-        blocks.append(("figure", figures["clinical"],
-            "Observed local tumor control versus RD-derived EQD2. Each circle represents one "
-            "prescription with a recorded rate. Labels give total dose in Gy and number of fractions. "
-            f"The dotted line marks mean local control ({clinical['mean'][1]:.2f}%)."
-            + (" The dashed line shows the unweighted linear fit." if clinical["linear"] else "")
-            + (" The shaded rectangle encloses the prescription cluster." if clinical["cluster"] else "")))
-    else:
-        blocks.append(("text", "The selected prescriptions have no recorded local tumor control rates."))
+         for row in sensitivity]))
+    blocks.extend([
+        ("heading", "Online Calculator and Optimizer"),
+        ("links", ("BED, EQD2, and inverse isoeffect calculator", CALCULATOR_URL),
+         ("RD EQD2 Optimizer source and downloads", OPTIMIZER_URL)),
+        *_clinical_report_blocks(detail, figures.get("clinical")),
+    ])
     return blocks
 
 
 def _report_column_widths(count):
     return {
         2: (.67, .33),
+        4: (.39, .17, .19, .25),
         5: (.34, .14, .14, .14, .24),
         6: (.32, .11, .15, .10, .10, .22),
         7: (.28, .09, .06, .08, .16, .16, .17),
@@ -2701,7 +2828,7 @@ def _report_column_widths(count):
 def _write_report_latex(path, blocks):
     lines = [
         r"\documentclass[11pt]{article}", r"\usepackage[T1]{fontenc}",
-        r"\usepackage[margin=1in]{geometry}", r"\usepackage{array,float,graphicx,longtable}",
+        r"\usepackage[margin=1in]{geometry}", r"\usepackage{array,float,graphicx,longtable,hyperref}",
         r"\begin{document}",
     ]
     for kind, *fields in blocks:
@@ -2713,6 +2840,10 @@ def _write_report_latex(path, blocks):
         elif kind == "equation":
             lines.extend([r"\begin{equation}\label{eq_results_EQD2_trend}",
                           fields[1], r"\end{equation}"])
+        elif kind == "links":
+            lines.append(r"\par ".join(
+                rf"\href{{{url}}}{{{_latex_escape(label)}}}" for label, url in fields
+            ))
         elif kind == "figure":
             figure, caption = fields
             lines.extend([r"\begin{figure}[H]", r"\centering",
@@ -2747,6 +2878,7 @@ def _number_report_captions(blocks):
 
 def _write_report_word(path, blocks):
     from docx import Document
+    from docx.opc.constants import RELATIONSHIP_TYPE
     from docx.oxml import OxmlElement
     from docx.shared import Inches, Pt
     from PIL import Image
@@ -2762,6 +2894,19 @@ def _write_report_word(path, blocks):
             document.add_paragraph(fields[0])
         elif kind == "equation":
             document.add_paragraph(fields[0], style="Quote")
+        elif kind == "links":
+            for label, url in fields:
+                paragraph = document.add_paragraph()
+                relationship = paragraph.part.relate_to(
+                    url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True
+                )
+                hyperlink = OxmlElement("w:hyperlink")
+                hyperlink.set("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id",
+                              relationship)
+                run = paragraph.add_run(label)
+                run.underline = True
+                hyperlink.append(run._element)
+                paragraph._p.append(hyperlink)
         elif kind == "figure":
             figure, caption = fields
             with Image.open(figure) as image:
@@ -2827,6 +2972,10 @@ def _write_report_pdf(path, blocks):
         if kind in ("title", "heading", "text", "equation"):
             style = {"title": title, "heading": heading}.get(kind, body)
             flow.append(Paragraph(escape(fields[0]), style))
+        elif kind == "links":
+            for label, url in fields:
+                flow.append(Paragraph(f'<link href="{escape(url)}" color="#174e74">'
+                                      f'{escape(label)}</link>', body))
         elif kind == "figure":
             figure, legend = fields
             picture = Image(str(figure))
@@ -2879,14 +3028,14 @@ def export_complete_report(analysis, destination, format_name, alpha_beta_values
             "profile": scratch / _plot_filename("profile", result, suffix),
         }
         _report_progress(progress, .67, "Rendering EQD2 dispersion")
-        export_dispersion_plot(detail, figures["dispersion"])
+        export_dispersion_plot(detail, figures["dispersion"], show_summary=False, show_labels=False)
         _report_progress(progress, .76, "Rendering optimization profile")
         export_image(result, figures["profile"])
         if detail["clinical"] is not None:
             _report_progress(progress, .83, "Rendering observed local tumor control")
             figures["clinical"] = scratch / _plot_filename("clinical", detail["clinical"], suffix)
             export_clinical_plot(detail["clinical"], figures["clinical"],
-                                 show_beta=False, show_summary=False)
+                                 show_beta=False, show_summary=False, show_clinical_trend=False)
         blocks = _results_report_blocks(detail, figures)
         _report_progress(progress, .91, "Writing the Results report")
         filename = "CompleteResultsReport" + REPORT_FORMATS[format_name]
@@ -3550,6 +3699,7 @@ def plot_output_defaults(kind, data=None, display=None):
                          show_interval=display.get("show_interval", False),
                          show_summary=display.get("show_summary", False))
             style.update(dict.fromkeys(CLINICAL_OVERLAYS, True))
+            style["show_clinical_trend"] = display.get("show_clinical_trend", False)
     return dict(style, format=DEFAULT_PLOT_FORMAT, ppi=DEFAULT_PLOT_PPI)
 
 
@@ -4499,19 +4649,22 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         tabs.pack(fill="both", expand=True)
     plot_page = ttk.Frame(tabs)
     clinical_page = ttk.Frame(tabs, padding=6)
-    prescription_page = ttk.Frame(tabs, padding=6)
-    summary_page = ttk.Frame(tabs, padding=6)
     robust_page = ttk.Frame(tabs, padding=6)
     for page, label in [
         (plot_page, "EQD2 dispersion"),
         (clinical_page, "Clinical evaluation"),
-        (prescription_page, "Prescription values"),
-        (summary_page, "Summary & trends"),
         (robust_page, "Robustness"),
     ]:
-        if not embedded or page not in (prescription_page, summary_page):
-            tabs.add(page, text=label)
-    options_bar = ttk.Frame(plot_page, padding=5)
+        tabs.add(page, text=label)
+    dispersion_tabs = ttk.Notebook(plot_page)
+    dispersion_tabs.pack(fill="both", expand=True)
+    dispersion_plot = ttk.Frame(dispersion_tabs)
+    prescription_page = ttk.Frame(dispersion_tabs, padding=6)
+    summary_page = ttk.Frame(dispersion_tabs, padding=6)
+    dispersion_tabs.add(dispersion_plot, text="Plot")
+    dispersion_tabs.add(prescription_page, text="Prescription values")
+    dispersion_tabs.add(summary_page, text="Summary & trends")
+    options_bar = ttk.Frame(dispersion_plot, padding=5)
     options_bar.pack(fill="x")
     show_lq = tk.BooleanVar(value=True)
     show_labels = tk.BooleanVar(value=True)
@@ -4534,7 +4687,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         }
 
     fig = Figure(figsize=DEFAULT_PLOT_SIZE, dpi=100)
-    canvas = FigureCanvasTkAgg(fig, master=plot_page)
+    canvas = FigureCanvasTkAgg(fig, master=dispersion_plot)
     canvas.get_tk_widget().pack(fill="both", expand=True)
 
     def redraw():
@@ -4564,8 +4717,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     clinical_tabs = ttk.Notebook(clinical_page)
     clinical_tabs.pack(fill="both", expand=True)
     clinical_information = ttk.Frame(clinical_tabs, padding=6)
+    clinical_observations = ttk.Frame(clinical_tabs, padding=6)
     clinical_plot = ttk.Frame(clinical_tabs, padding=6)
     clinical_tabs.add(clinical_information, text="Analysis")
+    clinical_tabs.add(clinical_observations, text="Observations")
     clinical_tabs.add(clinical_plot, text="Plot")
     clinical_controls = ttk.Frame(clinical_plot)
     clinical_controls.pack(fill="x", pady=(0, 6))
@@ -4589,6 +4744,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             "show_interval": show_interval.get(),
             "show_labels": clinical_labels.get(),
             "show_summary": False,
+            "show_clinical_trend": False,
         }
 
     def redraw_clinical():
@@ -4640,15 +4796,21 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         for row in rows:
             tree.insert("", "end", values=[_analysis_value(row.get(field), 7) for field in fields])
 
+    clinical_table = table(
+        clinical_observations,
+        ("prescription", "fractionation", "RD_EQD2_Gy", "local_control_pct"),
+        {"prescription": "Prescription", "fractionation": "(D, n)",
+         "RD_EQD2_Gy": "RD EQD2 (Gy)", "local_control_pct": "Local tumor control (%)"},
+    )
     pfields = (
         "prescription",
         "D_Gy",
         "n",
         "d_Gy",
-        "RD_BED_Gy",
         "RD_EQD2_Gy",
-        "LQ_BED_Gy",
         "LQ_EQD2_Gy",
+        "RD_BED_Gy",
+        "LQ_BED_Gy",
         "local_control_pct",
         "RD_deviation_Gy",
         "RD_minus_LQ_Gy",
@@ -4658,9 +4820,9 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         pfields,
         {
             "prescription": "Prescription",
-            "D_Gy": "Total dose (Gy)",
-            "n": "Fractions",
-            "d_Gy": "Dose per fraction (Gy)",
+            "D_Gy": "D (Gy)",
+            "n": "n",
+            "d_Gy": "d (Gy)",
             "RD_BED_Gy": "RD BED (Gy)",
             "RD_EQD2_Gy": "RD EQD2 (Gy)",
             "LQ_BED_Gy": "LQ BED (Gy)",
@@ -4701,6 +4863,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         loo_page,
         (
             "omitted_prescription",
+            "fractionation",
             "D_q_Gy",
             "mean_EQD2_Gy",
             "RSD_percent",
@@ -4711,12 +4874,13 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         ),
         {
             "omitted_prescription": "Omitted prescription",
+            "fractionation": "(D, n)",
             "D_q_Gy": "Dq (Gy)",
-            "mean_EQD2_Gy": "Mean EQD2 (Gy)",
+            "mean_EQD2_Gy": "Retained mean EQD2 (Gy)",
             "RSD_percent": "RSD (%)",
             "eta_percent": "η (%)",
             "held_out_EQD2_Gy": "Held-out EQD2 (Gy)",
-            "held_out_deviation_Gy": "Deviation (Gy)",
+            "held_out_deviation_Gy": "eᵢ (Gy)",
             "boundary": "Boundary",
         },
     )
@@ -4757,7 +4921,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         permutation = current()["permutation"]
         if permutation is None:
             perm_note.set("Run the test to compare the fitted sample EQD2 SD with those "
-                          "obtained by shuffling total doses across the selected fraction counts.")
+                          "obtained by reassigning fraction counts across the fixed total doses.")
             return
         method = permutation["method"]
         hits = permutation["qualifying_assignments"]
@@ -4791,24 +4955,14 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         robust = current()["robustness"]
         populate(loo_table, robust["leave_one_out"] if robust else [])
         populate(ab_table, robust["alpha_beta_sensitivity"] if robust else [])
-        if robust:
-            flat = robust["horizontal_trend"]
-            robust_note.set(
-                (
-                    "Horizontal-trend Dq = " + _analysis_value(flat["q_flat_Gy"], 7) + " Gy; "
-                    if flat
-                    else ""
-                )
-                + "Held-out RMSE = "
-                + _analysis_value(robust["held_out_RMSE_Gy"], 6)
-                + " Gy. "
-                + (
-                    "Leave-one-out requires at least three prescriptions. "
-                    if not robust["leave_one_out"]
-                    else ""
-                )
-                + "Boundary = True means that the optimum reached the selected search limit."
-            )
+        if robust and robust["leave_one_out"]:
+            message = (f"Held-out RMSE = {robust['held_out_RMSE_Gy']:.2f} Gy. "
+                       + _leave_one_out_agreement(robust))
+            if any(row["boundary"] for row in robust["leave_one_out"]):
+                message += " Some recalibrations reached the selected search boundary."
+            robust_note.set(message)
+        elif robust:
+            robust_note.set("Leave-one-out recalibration requires at least three prescriptions.")
         else:
             robust_note.set("Run robustness analysis to calculate leave-one-out and α/β sensitivity.")
 
@@ -4996,6 +5150,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         populate(ptable, a["prescriptions"])
         populate(stable, [{"metric": k, "value": v} for k, v in analysis_summary(a)])
         clinical = a["clinical"]
+        populate(clinical_table, _clinical_observation_rows(clinical))
         if clinical:
             summary = clinical_basic_summary(clinical)
             information = (
@@ -5018,7 +5173,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
 
     def selected_plot():
         page = tabs.select()
-        if page == str(plot_page):
+        if page == str(plot_page) and dispersion_tabs.select() == str(dispersion_plot):
             return "dispersion"
         if (page == str(clinical_page) and clinical_tabs.select() == str(clinical_plot)
                 and current()["clinical"] is not None):
@@ -5056,6 +5211,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
                                              state="normal" if tabs.select() == str(robust_page) else "disabled")
             sync_plot_view_options(view_menu, display_options, selected_plot())
 
+    dispersion_tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
     clinical_tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
     selector.bind("<<ComboboxSelected>>", select_set)
     if embedded:
@@ -5536,9 +5692,9 @@ def launch_gui(db_path=None):
         for column, heading, width in [
             ("include", "Include", 70),
             ("name", "Prescription", 300),
-            ("D", "Total dose (Gy)", 85),
-            ("n", "Fractions", 80),
-            ("d", "Dose per fraction (Gy)", 145),
+            ("D", "D (Gy)", 85),
+            ("n", "n", 80),
+            ("d", "d (Gy)", 90),
             ("reference", "Reference", 80),
             ("local_control", "Local tumor control (%)", 120),
         ]:

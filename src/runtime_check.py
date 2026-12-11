@@ -814,16 +814,26 @@ def check_complete_report(app, folder):
     word = app.export_complete_report(detail, folder / "report.docx", "Word")
     document = Document(word)
     text = "\n".join(p.text for p in document.paragraphs)
-    assert "among which 2 had a recorded local tumor control rate" in text
+    assert "Observed local tumor control was available for 2 of the 4 selected prescriptions" in text
     permutation = app.run_permutation_test(detail)
     p_line = f"the exact permutation test yielded p = {app._permutation_p_text(permutation)}."
     assert p_line in text
     assert "Clinical Evaluation" in text and "Beta distribution" not in text
-    assert len(document.tables) == 4 and len(document.inline_shapes) == 3
+    assert len(document.tables) == 5 and len(document.inline_shapes) == 3
+    assert [cell.text for cell in document.tables[0].rows[0].cells[:4]] == [
+        "Prescription", "D (Gy)", "n", "d (Gy)"
+    ]
     loo_table = document.tables[2]
-    assert loo_table.cell(0, 2).text == "Mean EQD2 (Gy)"
-    assert loo_table.cell(3, 0).text == "Hypofractionated"
-    recalibration = app.run_robustness(dict(detail))["leave_one_out"][2]
+    assert loo_table.cell(0, 2).text == "Retained mean EQD2 (Gy)"
+    assert loo_table.cell(3, 0).text == "Hypofractionated (70, 28)"
+    robustness = app.run_robustness(dict(detail))
+    recalibration = robustness["leave_one_out"][2]
+    assert f"RMSE of {robustness['held_out_RMSE_Gy']:.2f} Gy" in text
+    assert "held-out EQD2 values were within two sample SDs" in text
+    assert len(document.tables[4].rows) == 4
+    assert document.tables[4].cell(1, 3).text == "0.0"
+    assert document.tables[4].cell(1, 1).text == "(78, 39)"
+    assert document.tables[0].cell(1, 1).text == "78"
     values = app.evaluate(1.5, [recalibration["D_q_Gy"]], result["schedules"])[0]
     retained_mean = (values[0] + values[1] + values[3]) / 3
     assert isclose(recalibration["mean_EQD2_Gy"], retained_mean)
@@ -835,7 +845,7 @@ def check_complete_report(app, folder):
     content = tex.read_text(encoding="utf-8")
     assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
     assert p_line in content and r"\begin{equation}\label{eq_results_EQD2_trend}" in content
-    assert f"Hypofractionated & {recalibration['D_q_Gy']:.4f} & {retained_mean:.2f} &" in content
+    assert f"Hypofractionated (70, 28) & {recalibration['D_q_Gy']:.4f} & {retained_mean:.2f} &" in content
     figures = {"RDEQD2SumOfSquaredDeviationsMinimizationProfile.pdf",
                "RDAndLQEQD2VersusDosePerFraction.pdf", "ObservedLocalTumorControlVersusRDEQD2.pdf"}
     assert {p.name for p in tex.parent.iterdir()} == figures | {"CompleteResultsReport.tex"}
@@ -846,6 +856,18 @@ def check_complete_report(app, folder):
     [data] = app.export_analysis_tables(detail, folder, "json")
     tables = json.loads(data.read_text(encoding="utf-8"))["tables"]
     assert tables["permutation_test"] == [permutation]
+    assert len(tables["clinical_observations"]) == 2
+
+    small = app.analyze(2.0, 0, 8, .1, [("A", 20, 10), ("B", 22, 11)])
+    small_detail = app.build_analysis({"name": "No recorded outcomes", "result": small})
+    small_detail["permutation"] = app.run_permutation_test(small_detail)
+    app.run_robustness(small_detail)
+    blocks = app._results_report_blocks(small_detail, {"dispersion": "dispersion.pdf", "profile": "profile.pdf"})
+    assert small_detail["clinical"] is None
+    assert small_detail["robustness"]["held_out_RMSE_Gy"] is None
+    assert not any(block[0] == "equation" for block in blocks)
+    assert len([block for block in blocks if block[0] == "table"]) == 3
+    assert len([block for block in blocks if block[0] == "figure"]) == 2
 
 
 def check_clinical_evaluation(app, folder):
@@ -1496,12 +1518,12 @@ def check_gui(app, db_path, result):
                     if isinstance(w, ttk.Notebook)
                 )
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
-                    "Analysis", "Plot"
+                    "Analysis", "Observations", "Plot"
                 ]
                 root.update()
                 assert menu_state("Save plot…") == "disabled"
                 assert menu_state("Print plot…") == "disabled"
-                clinical_subtabs.select(clinical_subtabs.tabs()[1])
+                clinical_subtabs.select(clinical_subtabs.tabs()[-1])
                 root.update()
                 assert menu_state("Save plot…") == "normal"
                 assert menu_state("Print plot…") == "normal"
@@ -1696,13 +1718,13 @@ def check_gui(app, db_path, result):
                 assert "Beta distribution fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
-                    "Analysis", "Plot"
+                    "Analysis", "Observations", "Plot"
                 ]
                 assert clinical_text.winfo_ismapped()
                 assert not any(isinstance(w, ttk.Panedwindow) for w in clinical_widgets)
                 assert menu_state("Save plot…", analysis) == "disabled"
                 assert menu_state("Print plot…", analysis) == "disabled"
-                clinical_subtabs.select(clinical_subtabs.tabs()[1])
+                clinical_subtabs.select(clinical_subtabs.tabs()[-1])
                 root.update()
                 assert not clinical_text.winfo_ismapped()
                 assert menu_state("Save plot…", analysis) == "normal"
@@ -1861,7 +1883,7 @@ def check_gui(app, db_path, result):
                 root.update()
                 assert menu_state("Save plot…", analysis) == "disabled"
                 assert menu_state("Print plot…", analysis) == "disabled"
-                clinical_subtabs.select(clinical_subtabs.tabs()[1])
+                clinical_subtabs.select(clinical_subtabs.tabs()[-1])
                 root.update()
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — Clinical evaluation")
@@ -1928,12 +1950,12 @@ def check_gui(app, db_path, result):
                 assert all(prefs["ppi"] == 144 for prefs in applied.values())
                 assert applied["profile"]["format"] == "SVG"
 
-                table_tab = next(
-                    page for page in analysis_tabs.tabs()
-                    if analysis_tabs.tab(page, "text") == "Prescription values"
+                dispersion_subtabs = next(
+                    w for w in children(root.nametowidget(dispersion_tab)) if isinstance(w, ttk.Notebook)
                 )
-                analysis_tabs.select(table_tab)
-                analysis_tabs.event_generate("<<NotebookTabChanged>>")
+                analysis_tabs.select(dispersion_tab)
+                dispersion_subtabs.select(dispersion_subtabs.tabs()[1])
+                root.update()
                 assert menu_state("Save plot…", analysis) == "disabled"
                 assert menu_state("Print plot…", analysis) == "disabled"
                 analysis_tabs.select(clinical_tab)

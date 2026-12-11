@@ -1,6 +1,6 @@
 # RD EQD2 Optimizer
 
-RD EQD2 Optimizer compares radiotherapy fractionation schedules using the Resilience–Depletion (RD) model. Given a set of prescriptions and a fixed α/β input, it fits the shoulder parameter Dq by minimizing the dispersion of their equivalent doses in 2 Gy fractions (EQD2). The app reports RD and linear–quadratic (LQ) values for EQD2 and biologically effective dose (BED), relates the fitted RD EQD2 values to observed local tumor control, and tests how the calibration changes with prescription selection and α/β.
+RD EQD2 Optimizer fits the Resilience–Depletion (RD) descriptor Dq at a fixed α/β by minimizing the dispersion of equivalent doses in 2 Gy fractions (EQD2). It compares RD and linear–quadratic (LQ) EQD2 and biologically effective dose (BED), checks calibration robustness, and summarizes the local tumor control percentages supplied with a prescription set.
 
 ## Run the app
 
@@ -36,7 +36,9 @@ python rd_eqd2_optimizer.py
 1. Select a prescription set in the sidebar. The app includes a ten-prescription prostate preset. Use **New set** or **Import…** to work with your own prescriptions.
 2. In **Prescriptions**, check the schedules to include and enter a positive α/β for each selected set.
 3. Set the search interval and objective in **Optimization settings**, then click **Run optimization**.
-4. Open **Results** to inspect the fit, compare RD and LQ equivalent doses, or run robustness and permutation analyses. Use **File → Export complete report…** to export the tables, figures, and permutation p-value.
+4. Open **Results → EQD2 dispersion** for the plot, per-prescription values, and summary statistics. Prescriptions are expressed as $(D,n)$, with total dose $D$ in Gy and $n$ fractions. Dose per fraction is $d=D/n$.
+5. Use **Robustness** to run leave-one-out recalibration, α/β sensitivity, and the fixed-total-dose permutation test. **Clinical evaluation** displays the recorded local control alongside fitted RD EQD2.
+6. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the permutation result, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
 
 ## Documentation
 

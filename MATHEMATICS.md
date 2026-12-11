@@ -96,7 +96,7 @@ For any fixed positive fraction dose, the nonzero branches approach this linear 
 
 ## Fraction effects, BED, and EQD2
 
-Define the fraction effect in dose units as
+Write each prescription as $(D,n)$, where $D$ is the total dose in Gy and $n$ is the fraction count. For equal fractions, the dose per fraction is $d=D/n$. Define the fraction effect in dose units as
 
 $$
 F(d)=\frac{H(d)}k=d-q(1-e^{-sd}).
@@ -105,14 +105,14 @@ $$
 For n equal fractions with the same response parameters, cumulative hazards add as $H_{\mathrm{course}}=nH(d)$. With α = k(1−r),
 
 $$
-\mathrm{BED}=\frac{nH(d)}\alpha
-=\frac{nF(d)}{1-r}.
+\mathrm{BED}(D,n)=\frac{nH(D/n)}\alpha
+=\frac{D-nq[1-e^{-sD/n}]}{1-r}.
 $$
 
 Using the reference fraction size d₀ = 2 Gy, equality of cumulative hazards gives
 
 $$
-\mathrm{EQD2}=d_0n\frac{F(d)}{F(d_0)}.
+\mathrm{EQD2}(D,n)=d_0n\frac{F(D/n)}{F(d_0)}.
 $$
 
 The reference effect F(d₀) is positive. The scale k cancels from both BED and EQD2, so neither calculation requires D₀ or k as an input. Their absolute values cannot be estimated from this optimization alone.
@@ -120,7 +120,7 @@ The reference effect F(d₀) is positive. The scale k cancels from both BED and 
 At q = 0, F(d) = d and
 
 $$
-\mathrm{BED}=\mathrm{EQD2}=nd=D.
+\mathrm{BED}(D,n)=\mathrm{EQD2}(D,n)=D.
 $$
 
 ### Numerical evaluation
@@ -159,7 +159,7 @@ $$
 
 and range(q) = max Eᵢ(q) − min Eᵢ(q). SSE and sample SD have the same minimizers for a fixed selected set.
 
-The search evaluates the selected grid, including both interval endpoints and one zero when the interval spans it. An interior grid minimum is refined with a golden-section search within its neighboring grid cell. Each prescriptions set is optimized independently.
+The search evaluates the selected grid, including both interval endpoints and one zero when the interval spans it. An interior grid minimum is refined with a golden-section search within its neighboring grid cell. Each prescription set is optimized independently.
 
 For a tolerance p%, the profile bounds delimit the connected interval around the selected minimum where the profile measure is at most (1+p/100) times its minimum. SSE and SD optimization use sample SD as the profile measure; range optimization uses range. A missing bound indicates no crossing before the search endpoint.
 
@@ -177,11 +177,19 @@ $$
 
 These quantities describe the selected prescription distribution.
 
-Leave-one-out analysis repeats the optimization with each prescription omitted. The held-out deviation is the omitted prescription's EQD2 at the refitted Dq minus the mean EQD2 of the retained prescriptions. The held-out RMSE is the root mean square of these deviations. The α/β sensitivity analysis repeats the optimization for each entered positive reference value, applying the q-dependent sign during every search. If fraction doses vary, the horizontal-trend calculation finds the q that minimizes the absolute slope of EQD2 against dose per fraction within the selected search interval.
+### Robustness
+
+Leave-one-out recalibration omits each prescription in turn. At the refitted Dq, the held-out deviation $e_i$ is the omitted prescription's EQD2 minus the mean EQD2 of the retained prescriptions. The app reports the retained-set mean, RSD, trend increment, and held-out deviation for each omission. It summarizes the errors with
+
+$$
+\mathrm{RMSE}_{\mathrm{LOO}}=\sqrt{\frac{1}{N}\sum_{i=1}^{N}e_i^2}.
+$$
+
+The agreement summary counts deviations within two retained-set sample SDs. It also shows the largest standardized deviation and expresses that same deviation as a percentage of its retained-set mean when defined. The α/β sensitivity analysis repeats the calibration for each entered positive reference value, applying the q-dependent sign during every search.
 
 ## Permutation test
 
-The test compares the fitted sample EQD2 SD with the SDs obtained by reassigning total doses across the selected fraction counts. Each assignment determines new values of $d=D/n$. The app uses the original α/β, search interval, grid step, and objective when evaluating each assignment. Conservative bounds on the attainable SD allow the app to classify assignments whose result is already determined and run the original optimizer for the remaining cases.
+The test holds the indexed total doses $D_i$ fixed and reassigns the observed fraction counts $n_j$. A trial prescription is $(D_i,n_j)$, with dose per fraction $D_i/n_j$. The test statistic is the sample EQD2 SD after reoptimization with the original α/β input, search interval, grid step, and objective. Conservative bounds classify assignments when they determine the comparison with the observed SD. The remaining assignments use the original optimizer.
 
 For exact enumeration, $p=B/M$, where $M$ is the number of assignments including the observed one and $B$ counts assignments with fitted sample SD at or below the observed SD. Internally, the app permutes fraction counts across the indexed dose entries. It enumerates equal fraction counts only once per assignment, so $M=N!/\prod_k m_k!$ for multiplicities $m_k$ of the distinct fraction counts. Equal total doses retain their indexed positions, preserving the permutation weights.
 
@@ -192,16 +200,16 @@ Monte Carlo mode samples $M$ assignments uniformly with replacement and includes
 The analysis window calculates comparison values from the selected reference a:
 
 $$
-\mathrm{BED}_{\mathrm{LQ}}=nd\left(1+\frac da\right),
+\mathrm{BED}_{\mathrm{LQ}}(D,n)=D\left(1+\frac{D}{na}\right),
 \qquad
-\mathrm{EQD2}_{\mathrm{LQ}}=nd\frac{a+d}{a+d_0}.
+\mathrm{EQD2}_{\mathrm{LQ}}(D,n)=D\frac{a+D/n}{a+d_0}.
 $$
 
 At q = 0, this comparison uses the entered reference value, while the RD result is the linear-law limit. LQ comparison values do not enter the RD optimization objective. For negative a, LQ extrapolations can become negative; at a = −d₀, LQ EQD2 is undefined and is displayed as N/A.
 
 ## Clinical evaluation
 
-The clinical analysis uses the selected prescriptions with a recorded local tumor control value. Each provides one paired observation $(E_i,C_i)$, with $E_i$ the RD EQD2 in Gy evaluated at the already fitted Dq and $C_i$ the observed local tumor control percentage. The calibration objective uses the selected doses and fraction counts. The outcome analysis uses those fitted EQD2 values and gives each reported percentage equal weight.
+The clinical analysis uses one optional local tumor control percentage supplied by the creator of each prescription. Each recorded value provides one paired observation $(E_i,C_i)$, with $E_i$ the RD EQD2 in Gy evaluated at the fitted Dq and $C_i$ the observed percentage. Calibration uses the prescribed doses and fraction counts. Outcome summaries use the fitted EQD2 values and give each reported percentage equal weight.
 
 The basic analysis reports the arithmetic mean and observed minimum and maximum for each variable. It fits a least-squares line for control as a function of EQD2 when EQD2 varies. R² is reported when the observed control values also vary.
 
