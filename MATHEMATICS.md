@@ -187,13 +187,13 @@ $$
 
 The agreement summary counts deviations within two retained-set sample SDs. It also shows the largest standardized deviation and expresses that same deviation as a percentage of its retained-set mean when defined. The α/β sensitivity analysis repeats the calibration for each entered positive reference value, applying the q-dependent sign during every search.
 
-## Permutation test
+## Random prescription simulation
 
-The test holds the indexed total doses $D_i$ fixed and reassigns the observed fraction counts $n_j$. A trial prescription is $(D_i,n_j)$, with dose per fraction $D_i/n_j$. The test statistic is the sample EQD2 SD after reoptimization with the original α/β input, search interval, grid step, and objective. Conservative bounds classify assignments when they determine the comparison with the observed SD. The remaining assignments use the original optimizer.
+Generate $M-1$ independent sets, each with as many prescriptions as the selected set. Sample total dose uniformly from the continuous interval between the selected total-dose extrema and fraction count independently and uniformly from the integers between the selected fraction-count extrema. By default, $M=1{,}000{,}000$ and the random seed is 0.
 
-For exact enumeration, $p=B/M$, where $M$ is the number of assignments including the observed one and $B$ counts assignments with fitted sample SD at or below the observed SD. Internally, the app permutes fraction counts across the indexed dose entries. It enumerates equal fraction counts only once per assignment, so $M=N!/\prod_k m_k!$ for multiplicities $m_k$ of the distinct fraction counts. Equal total doses retain their indexed positions, preserving the permutation weights.
+Compare the sample EQD2 SD after refitting $D_q$ with the original $\alpha/\beta$ input, search interval, grid step, and optimization objective. Add the observed set to the comparison and count the $B$ sets with fitted SD at or below the observed SD. The reported Monte Carlo lower-tail fraction is $p=B/M$ and its minimum is $1/M$.
 
-Monte Carlo mode samples $M$ assignments uniformly with replacement and includes the observed assignment separately, yielding $p=(B+1)/(M+1)$. The desktop app uses a fixed seed so the same inputs and sample count reproduce the result. The p-value is conditional on the selected doses and fraction counts. [Hemerik and Goeman, Exact testing with random permutations](https://doi.org/10.1007/s11749-017-0571-1)
+The rank calculation uses conservative SD bounds between trial values to exclude generated sets that cannot reach the observed dispersion. For SSE and SD objectives, an original grid point below the threshold also certifies inclusion. The remaining sets use the original optimizer. Select **Fit all generated sets for SD export** to calculate each fitted SD and report the minimum and median in Gy.
 
 ## LQ comparison
 
@@ -257,7 +257,7 @@ The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
 | `fraction_bed` | BED per fraction |
 | `EQD2_FN`, `evaluate` | Prescription EQD2 values |
 | `analyze` | Objective search, statistics, and profile bounds |
-| `run_permutation_test` | Exact or Monte Carlo lower-tail test for fitted sample SD |
+| `run_prescription_simulation` | Compare fitted sample SD with independently generated prescription sets |
 | `clinical_evaluation` | EQD2 and observed local control summary |
 | `_clinical_cluster` | Enclosing rectangle selection |
 | `_fit_control_beta`, `_beta_control_prediction` | Conditional beta fit, mean, and interval |

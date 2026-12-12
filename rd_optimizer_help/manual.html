@@ -42,7 +42,7 @@
       <li><a href="#optimization">Configure the optimization</a></li>
       <li><a href="#results">Read the calibration and dose comparisons</a></li>
       <li><a href="#clinical">Compare observed local tumor control</a></li>
-      <li><a href="#robustness">Run robustness and permutation analyses</a></li>
+      <li><a href="#robustness">Run robustness and random prescription simulation</a></li>
       <li><a href="#exports">Save plots, data, and reports</a></li>
     </ol>
     <p><a href="#troubleshooting">Troubleshooting</a> · <a href="#batch">Batch mode</a> ·
@@ -54,7 +54,7 @@
     <li>In the <strong>Prescription sets</strong> sidebar, check <strong>Prostate — 10 prescriptions</strong>.
       Open its tab under <strong>Prescriptions</strong> and check <strong>Include all prescriptions</strong>.</li>
     <li>Use <strong>α/β (Gy)</strong> = 1.5 and the default <strong>Optimization settings</strong>.
-      Select the sum of squared deviations objective with search start 0 Gy, end 50 Gy, step 0.001 Gy,
+      Select the sum of squared deviations objective with search start −50 Gy, end 50 Gy, step 0.001 Gy,
       and profile tolerance 5%.</li>
     <li>Click <strong>Run optimization</strong>. When <strong>Results</strong> opens, check the
       <strong>Calibration summary</strong>. This example gives D<sub>q</sub> ≈ 3.4833 Gy, a mean RD EQD2
@@ -196,7 +196,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <p class="related">See <a href="#save-plots">how to save the clinical figure</a> or
     <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MATHEMATICS.md#enclosing-rectangles-and-clusters">read the cluster rule and span definitions on GitHub</a>.</p>
 
-  <h2 class="rule" id="robustness">6. Run robustness and permutation analyses</h2>
+  <h2 class="rule" id="robustness">6. Run robustness and random prescription simulation</h2>
   <h3 id="sensitivity">Leave-one-out recalibration and α/β sensitivity</h3>
   <ol>
     <li>In <strong>Results → Robustness</strong>, select the <strong>Optimized set</strong>.
@@ -210,22 +210,24 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Open <strong>α/β sensitivity</strong> to compare D<sub>q</sub> and EQD2 statistics across
       the α/β values you entered.</li>
   </ol>
-  <h3 id="permutation">Permutation test for EQD2 dispersion</h3>
+  <h3 id="simulation">Random prescription simulation</h3>
   <ol>
-    <li>Open <strong>Robustness → Permutation test</strong>. Choose <strong>Automatic</strong>,
-      <strong>Exact</strong>, or <strong>Monte Carlo</strong>. Automatic enumerates up to two million
-      distinct assignments and samples when there are more. For a sampled run, enter a positive
-      <strong>Monte Carlo samples</strong> count. The default is 10,000.</li>
-    <li>Click <strong>Run permutation test</strong>. The app holds total doses fixed, reassigns
-      fraction counts, and calculates <var>d</var> = <var>D</var>/<var>n</var> for each trial prescription.
-      It evaluates the
-      reoptimized sample SD against the observed SD under the original settings. Use
-      <strong>Cancel</strong> in the progress window to stop a long run.</li>
-    <li>Read the method, observed SD, qualifying assignments, and lower-tail <em>p</em>-value.
-      The count includes assignments with an SD at or below the observed SD.</li>
+    <li>Open <strong>Robustness → Random prescription simulation</strong>. Enter
+      <strong>Total sets (M)</strong>, including the observed set, and a nonnegative
+      <strong>Seed</strong>. The defaults are 1,000,000 total sets and seed 0.</li>
+    <li>Click <strong>Run simulation</strong>. Each generated set has the same number of
+      prescriptions as the selected set. The app draws total dose uniformly from the observed
+      total-dose interval and fraction count independently and uniformly from the integers in
+      the observed fraction-count range.</li>
+    <li>Read the number of sets with an optimized EQD2 sample SD at or below the observed SD,
+      including the observed set, and the corresponding Monte Carlo fraction <em>p</em> = B/M.
+      The rank calculation refits cases that require it under the original optimization settings.
+      Use <strong>Cancel</strong> in the progress window to stop the run.</li>
   </ol>
-  <p class="related">To include the test result in your output, <a href="#report">export a complete report</a>
-    or <a href="#export-data">export result tables</a>.</p>
+  <p>Choose <strong>Fit all generated sets for SD export</strong> to obtain the minimum, median,
+    and individual SDs for the generated distribution. This mode refits every generated set and
+    can take considerably longer. Use <a href="#export-data">Export results</a> to save the values
+    or <a href="#report">Export complete report</a> to include the summary.</p>
 
   <h2 class="rule" id="exports">7. Save plots, data, and reports</h2>
   <h3 id="save-plots">Save or print a figure</h3>
@@ -254,7 +256,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <ul>
     <li><strong>File → Export results…</strong> exports tables for the current or all optimized sets
       in CSV, Excel, TSV, JSON, or LaTeX. Include the optimization grid and calculated robustness
-      results as needed. Completed permutation results are included for their sets.</li>
+      results as needed. Completed simulation summaries and generated SDs are included for their sets.</li>
     <li><strong>Prescriptions → Export prescription set…</strong> exports the checked rows of the
       viewed set in CSV, Excel, or JSON with the current α/β and recorded outcomes.
       Choose CSV for <a href="#import-csv">re-import</a> and keep the reference row checked to
@@ -267,7 +269,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     EQD2 dispersion, the optimization profile, leave-one-out recalibration and RMSE, and α/β
     sensitivity. For sets with recorded local control, it adds the observation table and plot,
     the observed ranges, and the RD and LQ span comparison when defined.
-    It uses a completed <a href="#permutation">permutation test</a> or runs Automatic during export.</p>
+    It uses a completed <a href="#simulation">random prescription simulation</a> or runs the default simulation during export.</p>
   <p>Word and PDF embed figures. For LaTeX, select a parent folder. The app creates a subfolder
     with <code>CompleteResultsReport.tex</code> and its vector PDF figures.</p>
 

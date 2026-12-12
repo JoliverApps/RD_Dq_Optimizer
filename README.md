@@ -37,8 +37,8 @@ python rd_eqd2_optimizer.py
 2. In **Prescriptions**, check the schedules to include and enter a positive α/β for each selected set.
 3. Set the search interval and objective in **Optimization settings**, then click **Run optimization**.
 4. Open **Results → EQD2 dispersion** for the plot, per-prescription values, and summary statistics. Prescriptions are expressed as $(D,n)$, with total dose $D$ in Gy and $n$ fractions. Dose per fraction is $d=D/n$.
-5. Use **Robustness** to run leave-one-out recalibration, α/β sensitivity, and the fixed-total-dose permutation test. **Clinical evaluation** displays the recorded local control alongside fitted RD EQD2.
-6. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the permutation result, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
+5. Use **Robustness** to run leave-one-out recalibration, α/β sensitivity, and random prescription simulation. **Clinical evaluation** displays the recorded local control alongside fitted RD EQD2.
+6. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the random prescription simulation result, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
 
 ## Documentation
 

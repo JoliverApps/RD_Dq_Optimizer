@@ -755,55 +755,68 @@ def check_dispersion_overlays(app, detail):
         assert len(ax.collections) == 2
 
 
-def check_permutation_test(app):
-    from itertools import permutations
-
+def check_prescription_simulation(app):
     import numpy as np
 
     rows = [("A", 60, 20), ("B", 62, 20), ("C", 70, 28), ("D", 70, 4)]
-    doses = [row[1] for row in rows]
-    counts = [row[2] for row in rows]
-    assignments = set(permutations(counts))
-
-    for objective in ("sse", "sd", "range"):
-        fit = app.analyze(1.5, -7, 7, .25, rows, method=objective)
+    total, seed = 18, 45
+    assert app.DEFAULT_SIMULATION_SETS == 1_000_000
+    assert app.DEFAULT_SIMULATION_SEED == 0
+    for objective, bounds in (("sse", (-7, 7)), ("sd", (0, 7)), ("range", (-7, 0))):
+        start, stop = bounds
+        fit = app.analyze(1.5, start, stop, .25, rows, method=objective)
         detail = app.build_analysis({"name": "Multiple fraction counts", "result": fit})
-        result = app.run_permutation_test(detail)
-        threshold = fit["sample_sd"][fit["idx"]]
+        ranked = app.run_prescription_simulation(detail, total, seed=seed)
+        assert app.run_prescription_simulation(detail, total, seed=seed) == ranked
+        full = app.run_prescription_simulation(detail, total, seed=seed, full_distribution=True)
+        generate, bounds = app._random_prescription_generator(fit["schedules"], seed)
+        rng = np.random.default_rng(seed)
+        assert bounds == {"min_total_dose_Gy": 60, "max_total_dose_Gy": 70,
+                          "min_fraction_count": 4, "max_fraction_count": 28}
+        direct_sds = []
+        for _ in range(total - 1):
+            doses, counts = generate()
+            np.testing.assert_array_equal(doses, rng.uniform(60, 70, size=len(rows)))
+            np.testing.assert_array_equal(counts, rng.integers(4, 28, size=len(rows), endpoint=True))
+            generated = [(str(i), D, n) for i, (D, n) in enumerate(zip(doses, counts, strict=True))]
+            refit = app.analyze(1.5, start, stop, .25, generated, method=objective)
+            direct_sds.append(float(refit["sample_sd"][refit["idx"]]))
 
-        def qualifies(assignment):
-            permuted = [(str(i), dose, count) for i, (dose, count) in enumerate(zip(doses, assignment))]
-            candidate = app.analyze(1.5, -7, 7, .25, permuted, method=objective)
-            sd = candidate["sample_sd"][candidate["idx"]]
-            return sd <= threshold or abs(sd - threshold) <= 1e-12
+        hits = int(np.count_nonzero(np.array(direct_sds) <= full["observed_SD_Gy"] + 1e-12))
+        for result in (ranked, full):
+            assert result["generated_sets"] == total - 1
+            assert result["total_sets"] == total
+            assert result["prescriptions_per_set"] == len(rows)
+            assert result["qualifying_sets"] == hits + 1
+            assert result["qualifying_generated_sets"] == hits
+            assert result["p_value"] == (hits + 1) / total
+        assert full["simulated_SDs_Gy"] == direct_sds
+        assert full["minimum_simulated_SD_Gy"] == min(direct_sds)
+        assert full["median_simulated_SD_Gy"] == np.median(direct_sds)
+        assert ranked["simulated_SDs_Gy"] is None
 
-        hits = sum(qualifies(assignment) for assignment in assignments)
-        assert result["method"] == "Exact"
-        assert result["evaluated_assignments"] == len(assignments) == 12
-        assert result["qualifying_assignments"] == hits
-        assert result["p_value"] == hits / len(assignments)
-
-    rng = np.random.default_rng(45)
-    draws = 18
-    hits = sum(qualifies(rng.permutation(counts)) for _ in range(draws))
-    monte_carlo = app.run_permutation_test(detail, "Monte Carlo", draws, seed=45)
-    assert monte_carlo["qualifying_assignments"] == hits
-    assert monte_carlo["p_value"] == (hits + 1) / (draws + 1)
+    for rows in ([("A", 40, 4), ("B", 40, 5)], [("A", 40, 20), ("B", 60, 30)],
+                 [("A", 40, 20), ("B", 40, 20)]):
+        fixed = app.analyze(1.5, 0, 5, .25, rows)
+        generated = app.run_prescription_simulation({"source_result": fixed}, 5, full_distribution=True)
+        assert generated["generated_sets"] == 4
+        assert np.all(np.isfinite(generated["simulated_SDs_Gy"]))
 
     def cancel(fraction, _message):
         if fraction > 0:
             raise app.CalculationCancelled()
 
     try:
-        app.run_permutation_test(detail, progress=cancel)
+        app.run_prescription_simulation(detail, total, progress=cancel)
     except app.CalculationCancelled:
         pass
     else:
-        raise AssertionError("Permutation test ignored cancellation")
+        raise AssertionError("Random prescription simulation ignored cancellation")
 
 
 def check_complete_report(app, folder):
     from math import isclose
+    from unittest.mock import patch
 
     from docx import Document
 
@@ -811,13 +824,20 @@ def check_complete_report(app, folder):
             ("Hypofractionated", 70, 28, 99.4), ("SBRT", 38, 4)]
     result = app.analyze(1.5, -5, 9, .1, rows)
     detail = app.build_analysis({"name": "Report & example", "result": result})
-    word = app.export_complete_report(detail, folder / "report.docx", "Word")
+    simulation = app.run_prescription_simulation(detail, 61, full_distribution=True)
+    with patch.object(app, "run_prescription_simulation", return_value=simulation) as run:
+        word = app.export_complete_report(detail, folder / "report.docx", "Word")
+        assert run.call_count == 1
     document = Document(word)
     text = "\n".join(p.text for p in document.paragraphs)
     assert "Observed local tumor control was available for 2 of the 4 selected prescriptions" in text
-    permutation = app.run_permutation_test(detail)
-    p_line = f"the exact permutation test yielded p = {app._permutation_p_text(permutation)}."
-    assert p_line in text
+    simulation_line = (f"{simulation['qualifying_generated_sets']:,} of {simulation['generated_sets']:,} "
+                       "generated sets had a sample SD at or below the observed SD")
+    probability_line = (f"B = {simulation['qualifying_sets']:,} among "
+                        f"M = {simulation['total_sets']:,} sets, "
+                        f"yielding p = {app._simulation_p_text(simulation)}.")
+    assert simulation_line in text and probability_line in text
+    completed_detail = dict(detail, simulation=simulation)
     assert "Clinical Evaluation" in text and "Beta distribution" not in text
     assert len(document.tables) == 5 and len(document.inline_shapes) == 3
     assert [cell.text for cell in document.tables[0].rows[0].cells[:4]] == [
@@ -839,28 +859,30 @@ def check_complete_report(app, folder):
     assert isclose(recalibration["mean_EQD2_Gy"], retained_mean)
     assert isclose(recalibration["held_out_deviation_Gy"], values[2] - retained_mean)
     assert loo_table.cell(3, 2).text == f"{retained_mean:.2f}"
-    pdf = app.export_complete_report(detail, folder / "report.pdf", "PDF", [1, 2])
+    pdf = app.export_complete_report(completed_detail, folder / "report.pdf", "PDF", [1, 2])
     assert pdf.read_bytes().startswith(b"%PDF") and pdf.stat().st_size > 10000
-    tex = app.export_complete_report(detail, folder, "LaTeX")
+    tex = app.export_complete_report(completed_detail, folder, "LaTeX")
     content = tex.read_text(encoding="utf-8")
     assert r"Report \& example" in content and r"\subsection{Clinical Evaluation}" in content
-    assert p_line in content and r"\begin{equation}\label{eq_results_EQD2_trend}" in content
+    assert probability_line in content and r"\begin{equation}\label{eq_results_EQD2_trend}" in content
     assert f"Hypofractionated (70, 28) & {recalibration['D_q_Gy']:.4f} & {retained_mean:.2f} &" in content
     figures = {"RDEQD2SumOfSquaredDeviationsMinimizationProfile.pdf",
                "RDAndLQEQD2VersusDosePerFraction.pdf", "ObservedLocalTumorControlVersusRDEQD2.pdf"}
     assert {p.name for p in tex.parent.iterdir()} == figures | {"CompleteResultsReport.tex"}
     assert all((tex.parent / name).read_bytes().startswith(b"%PDF") and name in content for name in figures)
     assert detail["robustness"] is None
-    assert detail["permutation"] is None
-    detail["permutation"] = permutation
+    assert detail["simulation"] is None
+    detail["simulation"] = simulation
     [data] = app.export_analysis_tables(detail, folder, "json")
     tables = json.loads(data.read_text(encoding="utf-8"))["tables"]
-    assert tables["permutation_test"] == [permutation]
+    assert tables["random_prescription_simulation"][0]["total_sets"] == 61
+    assert "simulated_SDs_Gy" not in tables["random_prescription_simulation"][0]
+    assert [row["SD_Gy"] for row in tables["simulated_prescription_sd"]] == simulation["simulated_SDs_Gy"]
     assert len(tables["clinical_observations"]) == 2
 
     small = app.analyze(2.0, 0, 8, .1, [("A", 20, 10), ("B", 22, 11)])
     small_detail = app.build_analysis({"name": "No recorded outcomes", "result": small})
-    small_detail["permutation"] = app.run_permutation_test(small_detail)
+    small_detail["simulation"] = app.run_prescription_simulation(small_detail, 10)
     app.run_robustness(small_detail)
     blocks = app._results_report_blocks(small_detail, {"dispersion": "dispersion.pdf", "profile": "profile.pdf"})
     assert small_detail["clinical"] is None
@@ -1508,6 +1530,36 @@ def check_gui(app, db_path, result):
                 for page in result_tabs.tabs():
                     result_tabs.select(page)
                     root.update_idletasks()
+                embedded_robustness = next(
+                    page for page in result_tabs.tabs()
+                    if result_tabs.tab(page, "text") == "Robustness"
+                )
+                result_tabs.select(embedded_robustness)
+                robustness_tabs = next(
+                    w for w in children(root.nametowidget(embedded_robustness))
+                    if isinstance(w, ttk.Notebook)
+                )
+                simulation_page = next(
+                    page for page in robustness_tabs.tabs()
+                    if robustness_tabs.tab(page, "text") == "Random prescription simulation"
+                )
+                robustness_tabs.select(simulation_page)
+                simulation_panel = root.nametowidget(simulation_page)
+                total_sets, seed = [
+                    w for w in children(simulation_panel) if isinstance(w, ttk.Entry)
+                ]
+                assert total_sets.get() == "1000000" and seed.get() == "0"
+                total_sets.delete(0, "end")
+                total_sets.insert(0, "31")
+                button("Run simulation", simulation_panel).invoke()
+                labels = [
+                    str(root.getvar(w.cget("textvariable")))
+                    for w in children(simulation_panel)
+                    if isinstance(w, ttk.Label) and w.cget("textvariable")
+                ]
+                readout = "\n".join(labels)
+                assert "p = B/M" in readout and "of 31" in readout
+                assert f"Prescriptions per set   {original_count - 1}" in readout
                 embedded_clinical = next(
                     page for page in result_tabs.tabs()
                     if result_tabs.tab(page, "text") == "Clinical evaluation"
@@ -2075,7 +2127,7 @@ def run_checks(report_path, include_gui=True):
                 1.5, app.DEFAULT_Q_START, app.DEFAULT_Q_END, app.DEFAULT_Q_STEP,
                 app.PROSTATE_SET["prescriptions"],
             )
-            assert result["q"][0] == 0
+            assert result["q"][0] == -50 and result["q"][-1] == 50
             i = result["idx"]
             # Expected calibration for the ten-prescription prostate set.
             np.testing.assert_allclose(result["q"][i], 3.4832728, atol=2e-5, rtol=0)
@@ -2248,10 +2300,10 @@ def run_checks(report_path, include_gui=True):
             passed("Plot typography, profile legend clearance, and Dq in the legend statistics")
             check_dispersion_overlays(app, details)
             passed("Dispersion legend clearance and independent dispersion and clinical overlays")
-            check_permutation_test(app)
-            passed("Exact and Monte Carlo permutation tests agree with direct refits")
+            check_prescription_simulation(app)
+            passed("Random prescription simulations are reproducible and agree with direct refits")
             check_complete_report(app, folder)
-            passed("Complete Word, PDF, and LaTeX reports with calculated robustness and permutation p-value")
+            passed("Complete Word, PDF, and LaTeX reports with calculated robustness and prescription simulation")
             robustness = app.run_robustness(details)
             assert len(robustness["leave_one_out"]) == len(prostate["prescriptions"])
             for extension in app.IMAGE_FORMATS.values():

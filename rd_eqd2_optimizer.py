@@ -21,7 +21,6 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -31,9 +30,8 @@ import sympy as sp
 REFERENCE_DOSE_GY = 2.0
 _SERIES_THRESHOLD = 1e-2
 _DIRECT_Q_FRACTION = 0.25
-EXACT_PERMUTATION_LIMIT = 2_000_000
-DEFAULT_PERMUTATION_SAMPLES = 10_000
-PERMUTATION_MODES = ("Automatic", "Exact", "Monte Carlo")
+DEFAULT_SIMULATION_SETS = 1_000_000
+DEFAULT_SIMULATION_SEED = 0
 
 # Symbolic signed-RD reconstruction and cumulative-hazard ratio.
 AB = sp.symbols("alpha_over_beta", positive=True, real=True)
@@ -164,7 +162,7 @@ PROSTATE_SET = {
         Prescription("Fuller SBRT", 38.00, 4, 99.0),
     ],
 }
-DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = 0.0, 50.0, 0.001
+DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = -50.0, 50.0, 0.001
 DEFAULT_SETS = {PROSTATE_SET_NAME: PROSTATE_SET}
 # Self-contained, SQLite-backed one-to-many prescription storage.
 DEFAULT_DB_PATH = Path(
@@ -1783,7 +1781,7 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
         "boundary": i in (0, len(r["q"]) - 1),
         "source_result": r,
         "robustness": None,
-        "permutation": None,
+        "simulation": None,
     }
     analysis["clinical"] = (clinical_evaluation(analysis, _progress_span(progress, .3, 1))
                             if include_clinical else None)
@@ -2121,150 +2119,208 @@ def analysis_summary(a):
     return rows
 
 
-def _fraction_assignments(indices):
-    """Generate unique permutations of a sorted list of fraction-count indices."""
-    values = list(indices)
-    while True:
-        yield tuple(values)
-        i = len(values) - 2
-        while i >= 0 and values[i] >= values[i + 1]:
-            i -= 1
-        if i < 0:
-            return
-        j = len(values) - 1
-        while values[j] <= values[i]:
-            j -= 1
-        values[i], values[j] = values[j], values[i]
-        values[i + 1:] = reversed(values[i + 1:])
+def _random_prescription_generator(schedules, seed):
+    """Draw continuous total doses and integer counts within the observed bounds."""
+    min_total, max_total = (fn(p.total_gy for p in schedules) for fn in (min, max))
+    min_count, max_count = (fn(p.fractions for p in schedules) for fn in (min, max))
+    bounds = {
+        "min_total_dose_Gy": min_total,
+        "max_total_dose_Gy": max_total,
+        "min_fraction_count": min_count,
+        "max_fraction_count": max_count,
+    }
+    rng = np.random.default_rng(seed)
+    size = len(schedules)
+
+    def generate():
+        totals = rng.uniform(min_total, max_total, size=size)
+        counts = rng.integers(min_count, max_count, size=size, endpoint=True)
+        return totals, counts
+
+    return generate, bounds
 
 
-def _permutation_screen(ab, grid, doses, fraction_counts, compare_sse, sd_is_objective):
-    """Build shortcuts that leave ambiguous assignments to the original optimizer."""
-    n = len(doses)
-    cells = n * len(fraction_counts)
-    points = min(257, len(grid), max(2, 1_000_000 // cells))
-    q = grid[np.linspace(0, len(grid) - 1, points, dtype=int)]
-    per_fraction = doses[:, None] / fraction_counts
-    branch, reserve, rate = _signed_rd_parameters(ab, q)
-    effect = _fraction_effect_values(
-        q[:, None, None], branch[:, None, None], reserve[:, None, None],
-        rate[:, None, None], per_fraction,
-    ) * (REFERENCE_DOSE_GY * fraction_counts)
-    reference = _fraction_effect_values(q, branch, reserve, rate, REFERENCE_DOSE_GY)
-    rows = np.arange(n)
-    first, second = np.triu_indices(n, 1)
+def _simulation_screen(ab, grid, threshold, method):
+    """Certify ranks from grid witnesses and conservative bounds between trials."""
+    targets = np.sinh(np.linspace(np.arcsinh(grid[0]), np.arcsinh(grid[-1]), 4097))
+    indices = np.searchsorted(grid, targets).clip(0, len(grid) - 1)
+    q = grid[np.unique(np.r_[0, indices, len(grid) - 1])]
+    padding = threshold * 1e-10 + 1e-9
+    upper_threshold = threshold + padding
+    lower_threshold = threshold - padding
+    admits_grid_witness = method in ("sse", "sd")
 
-    def classify(assignments):
-        qualified = np.zeros(len(assignments), dtype=bool)
-        unresolved = np.zeros(len(assignments), dtype=bool)
+    @lru_cache(maxsize=8192)
+    def parameters(value):
+        branch, reserve, rate = _signed_rd_parameters(ab, [value])
+        a, r, s = branch[0], reserve[0], rate[0]
+        reference = _fraction_effect_values(value, a, r, s, REFERENCE_DOSE_GY)
+        return a, r, s, float(reference)
 
-        def search(ids, left, right):
-            ids = ids[~qualified[ids]]
-            if not ids.size:
-                return
-            pairs = assignments[ids]
-            # The effect F(d) decreases with q on both branches and is continuous at zero.
-            # In F(d), |q|*(1-exp(-s*d)) grows with |q| because |q|*s and
-            # (1-exp(-s*d))/(s*d) both grow. Bound the ratio by opposite endpoints.
-            lower = effect[right, rows, pairs] / reference[left]
-            upper = effect[left, rows, pairs] / reference[right]
+    def classify(totals, counts):
+        # Equal totals all have the same EQD2 at q=0. Identical schedules
+        # also have the same EQD2 across the entire search interval.
+        if np.all(totals == totals[0, 0]) and (
+            grid[0] <= 0 <= grid[-1] or np.all(counts == counts[0, 0])
+        ):
+            return len(totals), np.empty(0, dtype=int)
+        confirmed = np.zeros(len(totals), dtype=bool)
+        unresolved = np.zeros(len(totals), dtype=bool)
+        doses = totals / counts
+        multiplier = REFERENCE_DOSE_GY * counts
+
+        def effect(value, rows):
+            a, r, s, ref = parameters(float(value))
+            return multiplier[rows] * _fraction_effect_values(value, a, r, s, doses[rows]), ref
+
+        def inspect(rows, numerator, ref, on_grid):
+            eqd2 = numerator / ref
+            sse = np.sum((eqd2 - eqd2.mean(axis=1, keepdims=True))**2, axis=1)
+            # The optimizer's global grid minimum is at most the value at
+            # any grid point when the objective is SSE or sample SD.
+            if on_grid and admits_grid_witness:
+                confirmed[rows] |= sse < lower_threshold
+            unresolved[rows] |= ~confirmed[rows] & (sse <= upper_threshold)
+
+        def possible(rows, left_effect, ref_left, right_effect, ref_right):
+            # F(d) decreases with q, so opposite endpoints bound each EQD2.
+            lower = right_effect / ref_left
+            upper = left_effect / ref_right
             lower -= 1e-11 * np.abs(lower)
             upper += 1e-11 * np.abs(upper)
-            gaps = np.maximum(lower[:, first] - upper[:, second],
-                              lower[:, second] - upper[:, first])
-            # SSE is the sum of squared pairwise differences divided by n.
-            possible = np.sum(np.maximum(gaps, 0)**2, axis=1) <= n * compare_sse
-            ids, pairs = ids[possible], pairs[possible]
-            if sd_is_objective and ids.size:
-                found = np.zeros(len(ids), dtype=bool)
-                for endpoint in (left, right):
-                    values = effect[endpoint, rows, pairs] / reference[endpoint]
-                    sse = np.sum((values - values.mean(axis=1, keepdims=True))**2, axis=1)
-                    found |= sse <= compare_sse
-                qualified[ids[found]] = True
-                ids = ids[~found]
-            if right - left <= 1:
-                unresolved[ids] = True
-            elif ids.size:
-                middle = (left + right) // 2
-                search(ids, left, middle)
-                search(ids, middle, right)
+            # For zero-mean z, SSE(E) >= 2*z·E - z·z. Minimize this
+            # linear bound over the EQD2 intervals. Widen them for rounding.
+            center = (lower.mean(axis=1, keepdims=True) + upper.mean(axis=1, keepdims=True)) / 2
+            z = np.clip(center, lower, upper) - center
+            z -= z.mean(axis=1, keepdims=True)
+            extreme = np.where(z > 0, lower, upper) - center
+            bound = np.sum(z * (2 * extreme - z), axis=1)
+            return ~(confirmed[rows] | unresolved[rows] | (bound > upper_threshold))
 
-        search(np.arange(len(assignments)), 0, len(q) - 1)
-        return int(qualified.sum()), np.flatnonzero(unresolved & ~qualified)
+        def narrow(left, right, rows, left_effect, ref_left, right_effect, ref_right, depth):
+            if not len(rows):
+                return
+            keep = possible(rows, left_effect, ref_left, right_effect, ref_right)
+            rows = rows[keep]
+            if not len(rows):
+                return
+            middle = left / 2 + right / 2
+            if depth == 0 or not left < middle < right:
+                unresolved[rows] = True
+                return
+            left_effect, right_effect = left_effect[keep], right_effect[keep]
+            middle_effect, ref_middle = effect(middle, rows)
+            # Off-grid points can guide screening. A full fit decides
+            # whether refinement actually reaches the observed SD.
+            inspect(rows, middle_effect, ref_middle, on_grid=False)
+            narrow(left, middle, rows, left_effect, ref_left, middle_effect, ref_middle, depth - 1)
+            narrow(middle, right, rows, middle_effect, ref_middle, right_effect, ref_right, depth - 1)
+
+        def search(left, right, rows, left_effect, ref_left, right_effect, ref_right):
+            if not len(rows):
+                return
+            if right - left <= 1:
+                narrow(q[left], q[right], rows, left_effect, ref_left, right_effect, ref_right, 10)
+                return
+            keep = possible(rows, left_effect, ref_left, right_effect, ref_right)
+            rows = rows[keep]
+            if not len(rows):
+                return
+            left_effect, right_effect = left_effect[keep], right_effect[keep]
+            middle = (left + right) // 2
+            middle_effect, ref_middle = effect(q[middle], rows)
+            inspect(rows, middle_effect, ref_middle, on_grid=True)
+            search(left, middle, rows, left_effect, ref_left, middle_effect, ref_middle)
+            search(middle, right, rows, middle_effect, ref_middle, right_effect, ref_right)
+
+        rows = np.arange(len(totals))
+        last = len(q) - 1
+        left, ref_left = effect(q[0], rows)
+        right, ref_right = effect(q[last], rows)
+        inspect(rows, left, ref_left, on_grid=True)
+        inspect(rows, right, ref_right, on_grid=True)
+        search(0, last, rows, left, ref_left, right, ref_right)
+        return int(np.count_nonzero(confirmed)), np.flatnonzero(unresolved & ~confirmed)
 
     return classify
 
 
-def run_permutation_test(analysis, mode="Automatic", samples=DEFAULT_PERMUTATION_SAMPLES,
-                         *, seed=0, progress=None):
-    """Compare observed EQD2 dispersion against reassigned fraction counts."""
-    if mode not in PERMUTATION_MODES:
-        raise ValueError("Choose Automatic, Exact, or Monte Carlo.")
+def run_prescription_simulation(analysis, samples=DEFAULT_SIMULATION_SETS, *,
+                                seed=DEFAULT_SIMULATION_SEED, full_distribution=False, progress=None):
+    """Rank the observed sample SD among M sets, including the observed set."""
+    if (isinstance(samples, (bool, np.bool_)) or not isinstance(samples, (int, np.integer))
+            or samples < 2):
+        raise ValueError("M must be a whole number of at least 2, including the observed set.")
+    if (isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer))
+            or seed < 0):
+        raise ValueError("Seed must be a nonnegative whole number.")
+    total, seed = int(samples), int(seed)
+    generated = total - 1
     fitted = analysis["source_result"]
-    ab = fitted["ab"]
-    schedules = fitted["schedules"]
-    n = len(schedules)
-    dose = np.array([p.total_gy for p in schedules])
-    fractions, observed, repeats = np.unique(
-        [p.fractions for p in schedules], return_inverse=True, return_counts=True
-    )
-    distinct = math.factorial(n) // math.prod(math.factorial(int(k)) for k in repeats)
-    exact = mode == "Exact" or (mode == "Automatic" and distinct <= EXACT_PERMUTATION_LIMIT)
-    if exact:
-        assignments = _fraction_assignments(np.repeat(np.arange(len(fractions)), repeats))
-        total = distinct
-    else:
-        if not isinstance(samples, (int, np.integer)) or samples < 1:
-            raise ValueError("Enter a positive whole number of Monte Carlo samples.")
-        rng = np.random.default_rng(seed)
-        assignments = (rng.permutation(observed) for _ in range(samples))
-        total = samples
-    observed_sd = float(fitted["sample_sd"][fitted["idx"]])
-    observed_sse = float(fitted["sse"][fitted["idx"]])
-    if not math.isfinite(observed_sse):
-        raise ValueError("The observed EQD2 dispersion must be finite.")
+    observed = float(fitted["sample_sd"][fitted["idx"]])
     observed_scale = float(np.max(np.abs(fitted["eqd2"][fitted["idx"]])))
-    sd_tolerance = 64 * np.finfo(float).eps * observed_scale
-    compare_sse = (observed_sd + sd_tolerance)**2 * (n - 1)
-    _report_progress(progress, 0, "Preparing the permutation test")
-    hits = total
-    if distinct > 1 and np.ptp(dose) > 0:
-        start, stop, step = (fitted[k] for k in ("search_start", "search_end", "search_step"))
-        method = fitted["method"]
-        classify = _permutation_screen(ab, grid_values(start, stop, step), dose, fractions,
-                                       compare_sse, sd_is_objective=method != "range")
-        batch_size = max(1, min(2048, 100_000 // (n * n)))
-        examined, hits = 0, 0
-        while batch := list(islice(assignments, batch_size)):
-            _report_progress(progress, examined / total, "Evaluating fraction-count pairings")
-            batch = np.asarray(batch)
-            definite_hits, unresolved = classify(batch)
-            hits += definite_hits
-            for index in unresolved:
-                permuted = [(row.name, row.total_gy, int(fractions[k]))
-                            for row, k in zip(schedules, batch[index], strict=True)]
-                part = _progress_span(progress, (examined + index) / total,
-                                      (examined + index + 1) / total,
-                                      "Reoptimizing a permuted prescription set")
-                fit = analyze(ab, start, stop, step, permuted, method=method, progress=part)
-                hits += int(fit["sse"][fit["idx"]] <= compare_sse)
-            examined += len(batch)
-    correction = int(not exact)
-    _report_progress(progress, 1, "Permutation test complete")
+    tolerance = 64 * np.finfo(float).eps * observed_scale
+    ab, start, stop, step = (
+        fitted[key] for key in ("ab", "search_start", "search_end", "search_step")
+    )
+    method = fitted["method"]
+    size = len(fitted["schedules"])
+    generate, bounds = _random_prescription_generator(fitted["schedules"], seed)
+    threshold = (size - 1) * (observed + tolerance)**2
+    screen = None if full_distribution else _simulation_screen(
+        ab, grid_values(start, stop, step), threshold, method
+    )
+    batch_size = min(2048, max(1, 32768 // size))
+    hits = 0
+    certified_hits = 0
+    minimum = math.inf
+    sample_sd = [] if full_distribution else None
+
+    _report_progress(progress, 0, "Preparing the random prescription generator")
+    for first in range(0, generated, batch_size):
+        count = min(generated - first, batch_size)
+        _report_progress(progress, first / generated,
+                         f"Comparing generated sets {first + 1:,} to {first + count:,} of {generated:,}")
+        totals, counts = np.empty((count, size)), np.empty((count, size), dtype=np.int64)
+        for j in range(count):
+            totals[j], counts[j] = generate()
+        if screen is None:
+            candidates = range(count)
+        else:
+            batch_hits, candidates = screen(totals, counts)
+            certified_hits += batch_hits
+        for j in candidates:
+            _report_progress(progress, (first + j) / generated,
+                             f"Fitting generated set {first + j + 1:,} of {generated:,}")
+            rows = [(f"Simulated {i}", float(D), int(n))
+                    for i, (D, n) in enumerate(zip(totals[j], counts[j], strict=True), 1)]
+            fit = analyze(ab, start, stop, step, rows, method=method)
+            sd = float(fit["sample_sd"][fit["idx"]])
+            hits += int(sd <= observed + tolerance)
+            minimum = min(minimum, sd)
+            if full_distribution:
+                sample_sd.append(sd)
+
+    hits += certified_hits
+    _report_progress(progress, 1, "Random prescription simulation complete")
     return {
-        "method": "Exact" if exact else "Monte Carlo",
-        "observed_SD_Gy": observed_sd,
-        "distinct_assignments": distinct,
-        "evaluated_assignments": total,
-        "qualifying_assignments": hits,
-        "seed": None if exact else seed,
-        "p_value": (hits + correction) / (total + correction),
+        "generated_sets": generated,
+        "total_sets": total,
+        "prescriptions_per_set": size,
+        "qualifying_generated_sets": hits,
+        "qualifying_sets": hits + 1,
+        "observed_SD_Gy": observed,
+        "minimum_simulated_SD_Gy": minimum if full_distribution or (hits and not certified_hits) else None,
+        "median_simulated_SD_Gy": float(np.median(sample_sd)) if full_distribution else None,
+        "p_value": (hits + 1) / total,
+        "seed": seed,
+        **bounds,
+        "simulated_SDs_Gy": sample_sd,
     }
 
 
-def _permutation_p_text(result):
-    return np.format_float_positional(result["p_value"], precision=3, fractional=False, trim="-")
+def _simulation_p_text(result):
+    return np.format_float_positional(result["p_value"], precision=8, fractional=False, trim="-")
 
 
 def run_robustness(a, alpha_beta_values=None, progress=None):
@@ -2497,8 +2553,15 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         tables["robustness_summary"] = [
             {"metric": k, "value": v} for k, v in robust_summary.items()
         ]
-    if a.get("permutation"):
-        tables["permutation_test"] = [a["permutation"]]
+    if simulation := a.get("simulation"):
+        tables["random_prescription_simulation"] = [
+            {key: value for key, value in simulation.items() if key != "simulated_SDs_Gy"}
+        ]
+        if simulation["simulated_SDs_Gy"] is not None:
+            tables["simulated_prescription_sd"] = [
+                {"generated_set": i, "SD_Gy": value}
+                for i, value in enumerate(simulation["simulated_SDs_Gy"], 1)
+            ]
     if include_grid:
         result = a["source_result"]
         tables["optimization_grid"] = [
@@ -2686,26 +2749,33 @@ def _results_report_blocks(detail, figures):
     boundary_note = " The minimum was at a search endpoint." if detail["boundary"] else ""
     descriptors = (f"the corresponding RD pair (r, s) = ({detail['r']:.4f}, {detail['s']:.4f} Gy⁻¹)"
                    if detail["s"] is not None else f"the corresponding RD resilience r = {detail['r']:.4f}")
-    permutation = detail["permutation"]
-    test_name = "exact permutation test" if permutation["method"] == "Exact" else "Monte Carlo permutation test"
+    simulation = detail["simulation"]
     blocks.append(("text",
         f"At an input α/β of {detail['input_alpha_beta']:g} Gy, minimizing the {criterion} of RD EQD2 "
         f"yielded Dq = {detail['D_q']:.4f} Gy, with a minimum of "
         f"{result[metric][result['idx']]:.2f} {objective_unit} and {descriptors}. "
         f"The resulting distribution had a mean EQD2 of {rd['mean']:.2f} Gy, a sample SD of "
         f"{rd['SD']:.2f} Gy, and an RSD of {rd['RSD']:.2f}%, with values ranging from "
-        f"{rd['minimum']:.2f} to {rd['maximum']:.2f} Gy, and the {test_name} yielded "
-        f"p = {_permutation_p_text(permutation)}.{boundary_note}"))
-    assignments = permutation["evaluated_assignments"]
-    hits = permutation["qualifying_assignments"]
-    search = (f"Each assignment used the original trial-q search from {result['search_start']:g} "
-              f"to {result['search_end']:g} Gy in {result['search_step']:g} Gy increments.")
+        f"{rd['minimum']:.2f} to {rd['maximum']:.2f} Gy.{boundary_note}"))
     blocks.append(("text",
-        "The permutation test held total doses fixed, reassigned fraction counts, and compared "
-        "the reoptimized sample SD with the observed sample SD. "
-        f"{hits:,} of {assignments:,} "
-        f"{'distinct assignments' if permutation['method'] == 'Exact' else 'Monte Carlo draws'} "
-        f"had sample SD at or below the observed value. {search}"))
+        f"Each of the {simulation['generated_sets']:,} independently generated sets contained "
+        f"{simulation['prescriptions_per_set']} prescriptions. Total dose was sampled uniformly "
+        f"from the continuous interval {simulation['min_total_dose_Gy']:g} to "
+        f"{simulation['max_total_dose_Gy']:g} Gy, and fraction count was independently sampled "
+        f"uniformly from the integers {simulation['min_fraction_count']} through "
+        f"{simulation['max_fraction_count']}. Each set used the original trial-q "
+        f"search from {result['search_start']:g} to {result['search_end']:g} Gy in "
+        f"{result['search_step']:g} Gy increments and the same optimization criterion "
+        f"(random seed {simulation['seed']}). "
+        f"{simulation['qualifying_generated_sets']:,} of {simulation['generated_sets']:,} generated sets "
+        f"had a sample SD at or below the observed SD of {simulation['observed_SD_Gy']:.2f} Gy. "
+        f"Including the observed set gave B = {simulation['qualifying_sets']:,} among "
+        f"M = {simulation['total_sets']:,} sets, yielding p = {_simulation_p_text(simulation)}."))
+    if simulation["minimum_simulated_SD_Gy"] is not None:
+        sd_summary = f"The minimum generated SD was {simulation['minimum_simulated_SD_Gy']:.2f} Gy."
+        if simulation["median_simulated_SD_Gy"] is not None:
+            sd_summary += f" The median generated SD was {simulation['median_simulated_SD_Gy']:.2f} Gy."
+        blocks.append(("text", sd_summary))
     blocks.append(("figure", figures["dispersion"],
         "EQD2 versus dose per fraction. Blue circles show RD values, the solid blue line marks "
         "the RD mean, and the shaded band extends one sample SD on either side."
@@ -3004,15 +3074,15 @@ def _write_report_pdf(path, blocks):
 
 
 def export_complete_report(analysis, destination, format_name, alpha_beta_values=None, progress=None):
-    """Export one set with robustness, a permutation result, and its figures."""
+    """Export one set with robustness, a random prescription simulation, and its figures."""
     import shutil
     import tempfile
     from itertools import count
 
     detail = dict(analysis)
     run_robustness(detail, alpha_beta_values, _progress_span(progress, 0, .30))
-    if detail.get("permutation") is None:
-        detail["permutation"] = run_permutation_test(
+    if detail.get("simulation") is None:
+        detail["simulation"] = run_prescription_simulation(
             detail, progress=_progress_span(progress, .30, .64)
         )
     destination = Path(destination)
@@ -4855,10 +4925,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     robust_tabs.pack(fill="both", expand=True)
     loo_page = ttk.Frame(robust_tabs)
     ab_page = ttk.Frame(robust_tabs)
-    permutation_page = ttk.Frame(robust_tabs, padding=12)
+    simulation_page = ttk.Frame(robust_tabs, padding=12)
     robust_tabs.add(loo_page, text="Leave-one-out recalibration")
     robust_tabs.add(ab_page, text="α/β sensitivity")
-    robust_tabs.add(permutation_page, text="Permutation test")
+    robust_tabs.add(simulation_page, text="Random prescription simulation")
     loo_table = table(
         loo_page,
         (
@@ -4897,57 +4967,59 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         ),
         name_width=140,
     )
-    perm_controls = ttk.Frame(permutation_page)
-    perm_controls.pack(fill="x", pady=(0, 8))
-    perm_mode = tk.StringVar(value=PERMUTATION_MODES[0])
-    ttk.Label(perm_controls, text="Method").pack(side="left")
-    perm_picker = ttk.Combobox(perm_controls, values=PERMUTATION_MODES, textvariable=perm_mode,
-                               state="readonly", width=14)
-    perm_picker.pack(side="left", padx=(7, 16))
-    ttk.Label(perm_controls, text="Monte Carlo samples").pack(side="left")
-    perm_samples = tk.StringVar(value=str(DEFAULT_PERMUTATION_SAMPLES))
-    samples_entry = ttk.Entry(perm_controls, textvariable=perm_samples, width=10)
-    _validate_numeric_entry(samples_entry, integer=True)
-    samples_entry.pack(side="left", padx=7)
-    perm_note = tk.StringVar()
-    ttk.Label(permutation_page, textvariable=perm_note, justify="left", wraplength=650).pack(anchor="w")
+    simulation_controls = ttk.Frame(simulation_page)
+    simulation_controls.pack(fill="x", pady=(0, 8))
+    simulation_samples = tk.StringVar(value=str(DEFAULT_SIMULATION_SETS))
+    simulation_seed = tk.StringVar(value=str(DEFAULT_SIMULATION_SEED))
+    simulation_full = tk.BooleanVar(value=False)
+    for label, variable in (("Total sets (M)", simulation_samples), ("Seed", simulation_seed)):
+        ttk.Label(simulation_controls, text=label).pack(side="left")
+        entry = ttk.Entry(simulation_controls, textvariable=variable, width=10)
+        _validate_numeric_entry(entry, integer=True)
+        entry.pack(side="left", padx=(7, 15))
+    ttk.Checkbutton(simulation_page, text="Fit all generated sets for SD export",
+                    variable=simulation_full).pack(anchor="w", pady=(0, 8))
+    simulation_note = tk.StringVar()
+    ttk.Label(simulation_page, textvariable=simulation_note, justify="left", wraplength=650).pack(anchor="w")
 
-    def update_sample_input(_event=None):
-        samples_entry.configure(state="disabled" if perm_mode.get() == "Exact" else "normal")
-
-    perm_picker.bind("<<ComboboxSelected>>", update_sample_input)
-
-    def refresh_permutation():
-        permutation = current()["permutation"]
-        if permutation is None:
-            perm_note.set("Run the test to compare the fitted sample EQD2 SD with those "
-                          "obtained by reassigning fraction counts across the fixed total doses.")
+    def refresh_simulation():
+        result = current()["simulation"]
+        if result is None:
+            simulation_note.set("M includes the observed set. Each generated set matches the selected set's "
+                                "prescription count and uses its total-dose and fraction-count bounds.")
             return
-        method = permutation["method"]
-        hits = permutation["qualifying_assignments"]
-        total = permutation["evaluated_assignments"]
-        observed_sd = permutation["observed_SD_Gy"]
-        perm_note.set(
-            f"{method} permutation test\np = {_permutation_p_text(permutation)}\n"
-            f"Observed sample SD   {observed_sd:.6g} Gy\n"
-            f"Assignments with SD at or below observed   {hits:,} of {total:,}"
-        )
+        lines = [
+            f"Monte Carlo result   p = B/M = {_simulation_p_text(result)}",
+            f"Sets at or below observed (B)   {result['qualifying_sets']:,} of {result['total_sets']:,}",
+            f"Generated sets at or below observed   "
+            f"{result['qualifying_generated_sets']:,} of {result['generated_sets']:,}",
+            f"Prescriptions per set   {result['prescriptions_per_set']}",
+            f"Observed sample SD   {result['observed_SD_Gy']:.4g} Gy",
+        ]
+        if result["minimum_simulated_SD_Gy"] is not None:
+            lines.append(f"Minimum generated SD   {result['minimum_simulated_SD_Gy']:.4g} Gy")
+        if result["median_simulated_SD_Gy"] is not None:
+            lines.append(f"Median generated SD   {result['median_simulated_SD_Gy']:.4g} Gy")
+        lines.append(f"Generator seed   {result['seed']}")
+        simulation_note.set("\n".join(lines))
 
-    def calculate_permutation():
+    def calculate_simulation():
         try:
             detail = current()
-            mode = perm_mode.get()
-            samples = DEFAULT_PERMUTATION_SAMPLES if mode == "Exact" else int(perm_samples.get())
-            result = run_with_progress(window, "Permutation test",
-                lambda report: run_permutation_test(detail, mode, samples, progress=report))
-            detail["permutation"] = result
-            refresh_permutation()
+            samples = int(simulation_samples.get())
+            seed = int(simulation_seed.get())
+            full_distribution = simulation_full.get()
+            result = run_with_progress(window, "Random prescription simulation",
+                lambda report: run_prescription_simulation(
+                    detail, samples, seed=seed, full_distribution=full_distribution, progress=report))
+            detail["simulation"] = result
+            refresh_simulation()
         except CalculationCancelled:
-            refresh_permutation()
+            refresh_simulation()
         except Exception as exc:
-            messagebox.showerror("Permutation test", str(exc), parent=window)
+            messagebox.showerror("Random prescription simulation", str(exc), parent=window)
 
-    ttk.Button(perm_controls, text="Run permutation test", command=calculate_permutation).pack(
+    ttk.Button(simulation_controls, text="Run simulation", command=calculate_simulation).pack(
         side="left", padx=5
     )
 
@@ -5166,7 +5238,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         for control in beta_controls:
             control.configure(state="normal" if clinical and clinical["beta"] else "disabled")
         refresh_robustness()
-        refresh_permutation()
+        refresh_simulation()
         redraw()
         redraw_clinical()
         update_plot_actions()
