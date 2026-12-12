@@ -1277,7 +1277,8 @@ def check_gui(app, db_path, result):
         raise RuntimeError(str(title) + ": " + str(message))
 
     def children(widget):
-        for child in widget.winfo_children():
+        # Native Tk child windows can resolve back to the root on Windows.
+        for child in widget.children.values():
             yield child
             yield from children(child)
 
