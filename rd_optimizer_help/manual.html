@@ -42,7 +42,8 @@
       <li><a href="#optimization">Configure the optimization</a></li>
       <li><a href="#results">Read the calibration and dose comparisons</a></li>
       <li><a href="#clinical">Compare observed local tumor control</a></li>
-      <li><a href="#robustness">Run robustness and random prescription simulation</a></li>
+      <li><a href="#robustness">Check descriptor robustness</a></li>
+      <li><a href="#simulation">Run the Monte Carlo rarity test</a></li>
       <li><a href="#exports">Save plots, data, and reports</a></li>
     </ol>
     <p><a href="#troubleshooting">Troubleshooting</a> · <a href="#batch">Batch mode</a> ·
@@ -196,23 +197,27 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <p class="related">See <a href="#save-plots">how to save the clinical figure</a> or
     <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MATHEMATICS.md#enclosing-rectangles-and-clusters">read the cluster rule and span definitions on GitHub</a>.</p>
 
-  <h2 class="rule" id="robustness">6. Run robustness and random prescription simulation</h2>
-  <h3 id="sensitivity">Leave-one-out recalibration and α/β sensitivity</h3>
+  <h2 class="rule" id="robustness">6. Check descriptor robustness</h2>
+  <h3>Calibration range</h3>
+  <p>Open <strong>Results → Robustness → Calibration range</strong> for the optimum and the
+    lower and upper D<sub>q</sub> bounds at the selected profile tolerance. The table uses the
+    current fit and shows the sample SD or EQD2 range at the optimum and at the tolerance.</p>
+  <h3 id="sensitivity">Leave-one-out robustness and sensitivity to α/β</h3>
   <ol>
     <li>In <strong>Results → Robustness</strong>, select the <strong>Optimized set</strong>.
       Enter one or more comma-separated positive α/β values in Gy and click
       <strong>Run robustness analysis</strong>.</li>
-    <li>Open <strong>Leave-one-out recalibration</strong> for a set with at least three included
+    <li>Open <strong>Leave-one-out robustness</strong> for a set with at least three included
       prescriptions. Each row gives the refitted D<sub>q</sub> after one prescription is omitted,
       the retained mean RD EQD2 and the omitted prescription's deviation at that fit.
       The summary gives the held-out RMSE, the number within two sample SDs, and the largest
       standardized deviation when defined.</li>
-    <li>Open <strong>α/β sensitivity</strong> to compare D<sub>q</sub> and EQD2 statistics across
+    <li>Open <strong>Sensitivity to α/β</strong> to compare D<sub>q</sub> and EQD2 statistics across
       the α/β values you entered.</li>
   </ol>
-  <h3 id="simulation">Random prescription simulation</h3>
+  <h2 class="rule" id="simulation">7. Run the Monte Carlo rarity test</h2>
   <ol>
-    <li>Open <strong>Robustness → Random prescription simulation</strong>. Enter
+    <li>Open <strong>Results → Monte Carlo</strong>. Enter
       <strong>Total sets (M)</strong>, including the observed set, and a nonnegative
       <strong>Seed</strong>. The defaults are 1,000,000 total sets and seed 0.</li>
     <li>Click <strong>Run simulation</strong>. Each generated set has the same number of
@@ -229,7 +234,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     can take considerably longer. Use <a href="#export-data">Export results</a> to save the values
     or <a href="#report">Export complete report</a> to include the summary.</p>
 
-  <h2 class="rule" id="exports">7. Save plots, data, and reports</h2>
+  <h2 class="rule" id="exports">8. Save plots, data, and reports</h2>
   <h3 id="save-plots">Save or print a figure</h3>
   <ol>
     <li>Show the plot you want to output. For a clinical figure, choose

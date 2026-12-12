@@ -1526,7 +1526,8 @@ def check_gui(app, db_path, result):
                 root.setvar(step_entry.cget("textvariable"), "0.05")
                 optimize.invoke()
                 assert [result_tabs.tab(page, "text") for page in result_tabs.tabs()] == [
-                    "Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness"
+                    "Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness",
+                    "Monte Carlo",
                 ]
                 for page in result_tabs.tabs():
                     result_tabs.select(page)
@@ -1540,12 +1541,21 @@ def check_gui(app, db_path, result):
                     w for w in children(root.nametowidget(embedded_robustness))
                     if isinstance(w, ttk.Notebook)
                 )
-                simulation_page = next(
-                    page for page in robustness_tabs.tabs()
-                    if robustness_tabs.tab(page, "text") == "Random prescription simulation"
+                assert [robustness_tabs.tab(page, "text") for page in robustness_tabs.tabs()] == [
+                    "Calibration range", "Leave-one-out robustness", "Sensitivity to α/β"
+                ]
+                range_table = next(
+                    w for w in children(root.nametowidget(robustness_tabs.tabs()[0]))
+                    if isinstance(w, ttk.Treeview)
                 )
-                robustness_tabs.select(simulation_page)
-                simulation_panel = root.nametowidget(simulation_page)
+                calibration = dict(range_table.item(row, "values") for row in range_table.get_children())
+                assert float(calibration["Profile tolerance (%)"]) == 5
+                lower = float(calibration["Lower Dq bound (Gy)"])
+                upper = float(calibration["Upper Dq bound (Gy)"])
+                assert lower < float(calibration["Optimal Dq (Gy)"]) < upper
+                button("Monte Carlo").invoke()
+                assert result_tabs.tab(result_tabs.select(), "text") == "Monte Carlo"
+                simulation_panel = root.nametowidget(result_tabs.select())
                 total_sets, seed = [
                     w for w in children(simulation_panel) if isinstance(w, ttk.Entry)
                 ]

@@ -32,6 +32,7 @@ _SERIES_THRESHOLD = 1e-2
 _DIRECT_Q_FRACTION = 0.25
 DEFAULT_SIMULATION_SETS = 1_000_000
 DEFAULT_SIMULATION_SEED = 0
+RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness", "Monte Carlo")
 
 # Symbolic signed-RD reconstruction and cumulative-hazard ratio.
 AB = sp.symbols("alpha_over_beta", positive=True, real=True)
@@ -4720,11 +4721,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     plot_page = ttk.Frame(tabs)
     clinical_page = ttk.Frame(tabs, padding=6)
     robust_page = ttk.Frame(tabs, padding=6)
-    for page, label in [
-        (plot_page, "EQD2 dispersion"),
-        (clinical_page, "Clinical evaluation"),
-        (robust_page, "Robustness"),
-    ]:
+    simulation_page = ttk.Frame(tabs, padding=12)
+    for page, label in zip(
+        (plot_page, clinical_page, robust_page, simulation_page), RESULT_ANALYSIS_TABS, strict=True
+    ):
         tabs.add(page, text=label)
     dispersion_tabs = ttk.Notebook(plot_page)
     dispersion_tabs.pack(fill="both", expand=True)
@@ -4923,12 +4923,13 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     ttk.Label(robust_page, textvariable=robust_note, wraplength=1120).pack(anchor="w", pady=(0, 7))
     robust_tabs = ttk.Notebook(robust_page)
     robust_tabs.pack(fill="both", expand=True)
+    range_page = ttk.Frame(robust_tabs)
     loo_page = ttk.Frame(robust_tabs)
     ab_page = ttk.Frame(robust_tabs)
-    simulation_page = ttk.Frame(robust_tabs, padding=12)
-    robust_tabs.add(loo_page, text="Leave-one-out recalibration")
-    robust_tabs.add(ab_page, text="α/β sensitivity")
-    robust_tabs.add(simulation_page, text="Random prescription simulation")
+    robust_tabs.add(range_page, text="Calibration range")
+    robust_tabs.add(loo_page, text="Leave-one-out robustness")
+    robust_tabs.add(ab_page, text="Sensitivity to α/β")
+    range_table = table(range_page, ("quantity", "value"), {"quantity": "Quantity", "value": "Value"})
     loo_table = table(
         loo_page,
         (
@@ -5024,7 +5025,22 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     )
 
     def refresh_robustness():
-        robust = current()["robustness"]
+        detail = current()
+        lower, upper = detail["bounds"]
+        use_range = detail["profile_measure"] == "range"
+        measure = "EQD2 range" if use_range else "Sample SD"
+        minimum = detail["models"]["RD"]["full_range" if use_range else "SD"]
+        tolerance = detail["bound_pct"]
+        rows = [
+            ("Optimal Dq (Gy)", detail["D_q"]),
+            ("Lower Dq bound (Gy)", "Outside search interval" if lower is None else lower),
+            ("Upper Dq bound (Gy)", "Outside search interval" if upper is None else upper),
+            ("Profile tolerance (%)", tolerance),
+            (f"{measure} at optimum (Gy)", minimum),
+            (f"{measure} at tolerance (Gy)", minimum * (1 + tolerance / 100)),
+        ]
+        populate(range_table, [{"quantity": label, "value": value} for label, value in rows])
+        robust = detail["robustness"]
         populate(loo_table, robust["leave_one_out"] if robust else [])
         populate(ab_table, robust["alpha_beta_sensitivity"] if robust else [])
         if robust and robust["leave_one_out"]:
@@ -5595,7 +5611,7 @@ def launch_gui(db_path=None):
 
     def invalidate_result(*_args):
         clear_analysis_tabs()
-        for label in ("EQD2 dispersion", "Clinical evaluation", "Robustness"):
+        for label in RESULT_ANALYSIS_TABS:
             page = ttk.Frame(result_tabs)
             result_tabs.add(page, text=label, state="disabled")
         result_tabs.select(plotbox)
@@ -6409,7 +6425,7 @@ def launch_gui(db_path=None):
                 result_tabs.select(page)
                 return
 
-    for label in ("Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness"):
+    for label in ("Optimization profile", *RESULT_ANALYSIS_TABS):
         view_menu.add_command(label=label, command=lambda label=label: select_result_tab(label))
     add_plot_view_options(view_menu)
     help_menu = add_manual_menu(root, menubar)
