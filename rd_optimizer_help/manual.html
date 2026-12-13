@@ -43,7 +43,7 @@
       <li><a href="#results">Read the calibration and dose comparisons</a></li>
       <li><a href="#clinical">Compare observed local tumor control</a></li>
       <li><a href="#robustness">Check descriptor robustness</a></li>
-      <li><a href="#simulation">Run the Monte Carlo rarity test</a></li>
+      <li><a href="#simulation">Run the p-value test</a></li>
       <li><a href="#exports">Save plots, data, and reports</a></li>
     </ol>
     <p><a href="#troubleshooting">Troubleshooting</a> · <a href="#batch">Batch mode</a> ·
@@ -215,21 +215,25 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Open <strong>Sensitivity to α/β</strong> to compare D<sub>q</sub> and EQD2 statistics across
       the α/β values you entered.</li>
   </ol>
-  <h2 class="rule" id="simulation">7. Run the Monte Carlo rarity test</h2>
+  <h2 class="rule" id="simulation">7. Run the p-value test</h2>
   <ol>
-    <li>Open <strong>Results → Monte Carlo</strong>. Enter
-      <strong>Total sets (M)</strong>, including the observed set, and a nonnegative
-      <strong>Seed</strong>. The defaults are 1,000,000 total sets and seed 0.</li>
-    <li>Click <strong>Run simulation</strong>. Each generated set has the same number of
-      prescriptions as the selected set. The app draws total dose uniformly from the observed
-      total-dose interval and fraction count independently and uniformly from the integers in
-      the observed fraction-count range.</li>
+    <li>Open <strong>Results → p-value test</strong> and choose a
+      <strong>Prescription generation</strong> method.</li>
+    <li>Choose <strong>Monte Carlo</strong> to draw new total doses and integer fraction counts
+      independently and uniformly within their observed ranges. Enter the total number of sets
+      <strong>(M)</strong>, including the observed set, and a nonnegative <strong>Seed</strong>.
+      The defaults are 1,000,000 total sets and seed 0.</li>
+    <li>Choose <strong>Exact permutation</strong> to hold total doses fixed and enumerate all distinct
+      reassignments of the observed fraction counts, including the observed pairing. The number of
+      pairings grows with the size of the set.</li>
+    <li>Click <strong>Run p-value test</strong>. Each comparison set contains the same number of
+      prescriptions as the selected set.</li>
     <li>Read the number of sets with an optimized EQD2 sample SD at or below the observed SD,
-      including the observed set, and the corresponding Monte Carlo fraction <em>p</em> = B/M.
+      including the observed set, and the lower-tail fraction <em>p</em> = B/M.
       The rank calculation refits cases that require it under the original optimization settings.
       Use <strong>Cancel</strong> in the progress window to stop the run.</li>
   </ol>
-  <p>Choose <strong>Fit all generated sets for SD export</strong> to obtain the minimum, median,
+  <p>For Monte Carlo, choose <strong>Fit all generated sets for SD export</strong> to obtain the minimum, median,
     and individual SDs for the generated distribution. This mode refits every generated set and
     can take considerably longer. Use <a href="#export-data">Export results</a> to save the values
     or <a href="#report">Export complete report</a> to include the summary.</p>
@@ -261,7 +265,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <ul>
     <li><strong>File → Export results…</strong> exports tables for the current or all optimized sets
       in CSV, Excel, TSV, JSON, or LaTeX. Include the optimization grid and calculated robustness
-      results as needed. Completed simulation summaries and generated SDs are included for their sets.</li>
+      results as needed. Completed p-value test summaries and any generated SDs are included for their sets.</li>
     <li><strong>Prescriptions → Export prescription set…</strong> exports the checked rows of the
       viewed set in CSV, Excel, or JSON with the current α/β and recorded outcomes.
       Choose CSV for <a href="#import-csv">re-import</a> and keep the reference row checked to
@@ -274,7 +278,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     EQD2 dispersion, the optimization profile, leave-one-out recalibration and RMSE, and α/β
     sensitivity. For sets with recorded local control, it adds the observation table and plot,
     the observed ranges, and the RD and LQ span comparison when defined.
-    It uses a completed <a href="#simulation">random prescription simulation</a> or runs the default simulation during export.</p>
+    It uses the selected <a href="#simulation">p-value test</a> and runs that test during export if
+    a completed result is unavailable.</p>
   <p>Word and PDF embed figures. For LaTeX, select a parent folder. The app creates a subfolder
     with <code>CompleteResultsReport.tex</code> and its vector PDF figures.</p>
 

@@ -814,6 +814,47 @@ def check_prescription_simulation(app):
         raise AssertionError("Random prescription simulation ignored cancellation")
 
 
+def check_permutation_test(app):
+    from itertools import permutations
+
+    rows = [("A", 60, 20), ("B", 62, 20), ("C", 70, 28), ("D", 70, 4)]
+    assignments = set(permutations(row[2] for row in rows))
+    assert len(assignments) == 12
+    for objective in ("sse", "sd", "range"):
+        fit = app.analyze(1.5, -7, 7, .25, rows, method=objective)
+        observed = fit["sample_sd"][fit["idx"]]
+        detail = {"source_result": fit}
+        result = app.run_permutation_test(detail)
+        hits = 0
+        for assignment in assignments:
+            permuted = [(name, dose, count)
+                        for (name, dose, _), count in zip(rows, assignment, strict=True)]
+            refit = app.analyze(1.5, -7, 7, .25, permuted, method=objective)
+            hits += int(refit["sample_sd"][refit["idx"]] <= observed + 1e-12)
+        assert result["method"] == "Exact"
+        assert result["evaluated_assignments"] == result["distinct_assignments"] == 12
+        assert result["qualifying_assignments"] == hits > 0
+        assert result["p_value"] == hits / 12
+
+    for tied, total in (([("A", 40, 4), ("B", 40, 5)], 2),
+                        ([("A", 40, 4), ("B", 50, 4)], 1)):
+        fit = app.analyze(1.5, 0, 7, .25, tied)
+        result = app.run_permutation_test({"source_result": fit})
+        assert result["qualifying_assignments"] == result["evaluated_assignments"] == total
+        assert result["p_value"] == 1
+
+    def cancel(fraction, _message):
+        if fraction > 0:
+            raise app.CalculationCancelled()
+
+    try:
+        app.run_permutation_test(detail, progress=cancel)
+    except app.CalculationCancelled:
+        pass
+    else:
+        raise AssertionError("Exact permutation test ignored cancellation")
+
+
 def check_complete_report(app, folder):
     from math import isclose
     from unittest.mock import patch
@@ -835,7 +876,7 @@ def check_complete_report(app, folder):
                        "generated sets had a sample SD at or below the observed SD")
     probability_line = (f"B = {simulation['qualifying_sets']:,} among "
                         f"M = {simulation['total_sets']:,} sets, "
-                        f"yielding p = {app._simulation_p_text(simulation)}.")
+                        f"yielding p = {app._prescription_p_text(simulation)}.")
     assert simulation_line in text and probability_line in text
     completed_detail = dict(detail, simulation=simulation)
     assert "Clinical Evaluation" in text and "Beta distribution" not in text
@@ -871,10 +912,24 @@ def check_complete_report(app, folder):
     assert {p.name for p in tex.parent.iterdir()} == figures | {"CompleteResultsReport.tex"}
     assert all((tex.parent / name).read_bytes().startswith(b"%PDF") and name in content for name in figures)
     assert detail["robustness"] is None
+    assert detail["permutation"] is None
     assert detail["simulation"] is None
     detail["simulation"] = simulation
+    permutation = app.run_permutation_test(detail)
+    with (patch.object(app, "run_permutation_test", return_value=permutation) as run,
+          patch.object(app, "run_prescription_simulation") as run_simulation):
+        exact_word = app.export_complete_report(
+            detail, folder / "exact.docx", "Word", test_method=app.EXACT_PERMUTATION_TEST,
+        )
+        run.assert_called_once()
+        run_simulation.assert_not_called()
+    exact_text = "\n".join(p.text for p in Document(exact_word).paragraphs)
+    assert "The exact permutation test held total doses fixed" in exact_text
+    assert f"yielding p = {app._prescription_p_text(permutation)}." in exact_text
+    detail["permutation"] = permutation
     [data] = app.export_analysis_tables(detail, folder, "json")
     tables = json.loads(data.read_text(encoding="utf-8"))["tables"]
+    assert tables["permutation_test"] == [permutation]
     assert tables["random_prescription_simulation"][0]["total_sets"] == 61
     assert "simulated_SDs_Gy" not in tables["random_prescription_simulation"][0]
     assert [row["SD_Gy"] for row in tables["simulated_prescription_sd"]] == simulation["simulated_SDs_Gy"]
@@ -1527,7 +1582,7 @@ def check_gui(app, db_path, result):
                 optimize.invoke()
                 assert [result_tabs.tab(page, "text") for page in result_tabs.tabs()] == [
                     "Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness",
-                    "Monte Carlo",
+                    "p-value test",
                 ]
                 for page in result_tabs.tabs():
                     result_tabs.select(page)
@@ -1553,24 +1608,48 @@ def check_gui(app, db_path, result):
                 lower = float(calibration["Lower Dq bound (Gy)"])
                 upper = float(calibration["Upper Dq bound (Gy)"])
                 assert lower < float(calibration["Optimal Dq (Gy)"]) < upper
-                button("Monte Carlo").invoke()
-                assert result_tabs.tab(result_tabs.select(), "text") == "Monte Carlo"
+                button("p-value test").invoke()
+                assert result_tabs.tab(result_tabs.select(), "text") == "p-value test"
                 simulation_panel = root.nametowidget(result_tabs.select())
+                generation = next(
+                    w for w in children(simulation_panel) if isinstance(w, ttk.Combobox)
+                )
+                assert generation.get() == app.MONTE_CARLO_TEST
                 total_sets, seed = [
-                    w for w in children(simulation_panel) if isinstance(w, ttk.Entry)
+                    w for w in children(simulation_panel)
+                    if isinstance(w, ttk.Entry) and w is not generation
                 ]
                 assert total_sets.get() == "1000000" and seed.get() == "0"
                 total_sets.delete(0, "end")
                 total_sets.insert(0, "31")
-                button("Run simulation", simulation_panel).invoke()
-                labels = [
-                    str(root.getvar(w.cget("textvariable")))
+                run_test = button("Run p-value test", simulation_panel)
+                run_test.invoke()
+                readout = next(
+                    w
                     for w in children(simulation_panel)
                     if isinstance(w, ttk.Label) and w.cget("textvariable")
-                ]
-                readout = "\n".join(labels)
-                assert "p = B/M" in readout and "of 31" in readout
-                assert f"Prescriptions per set   {original_count - 1}" in readout
+                )
+                monte_carlo = str(root.getvar(readout.cget("textvariable")))
+                assert "p = B/M" in monte_carlo and "of 31" in monte_carlo
+                assert f"Prescriptions per set   {original_count - 1}" in monte_carlo
+                generation.set(app.EXACT_PERMUTATION_TEST)
+                generation.event_generate("<<ComboboxSelected>>")
+                root.update()
+                assert total_sets.instate(["disabled"]) and seed.instate(["disabled"])
+                exact_result = {"p_value": .125, "qualifying_assignments": 3,
+                                "evaluated_assignments": 24, "observed_SD_Gy": 1.5,
+                                "prescriptions_per_set": original_count - 1}
+                with patch.object(app, "run_permutation_test", return_value=exact_result) as exact:
+                    run_test.invoke()
+                    exact.assert_called_once()
+                assert "Exact permutation result   p = B/M = 0.125" in str(
+                    root.getvar(readout.cget("textvariable"))
+                )
+                generation.set(app.MONTE_CARLO_TEST)
+                generation.event_generate("<<ComboboxSelected>>")
+                root.update()
+                assert not total_sets.instate(["disabled"])
+                assert str(root.getvar(readout.cget("textvariable"))) == monte_carlo
                 embedded_clinical = next(
                     page for page in result_tabs.tabs()
                     if result_tabs.tab(page, "text") == "Clinical evaluation"
@@ -2313,6 +2392,8 @@ def run_checks(report_path, include_gui=True):
             passed("Dispersion legend clearance and independent dispersion and clinical overlays")
             check_prescription_simulation(app)
             passed("Random prescription simulations are reproducible and agree with direct refits")
+            check_permutation_test(app)
+            passed("Exact permutation ranks agree with direct refits and handle repeated counts")
             check_complete_report(app, folder)
             passed("Complete Word, PDF, and LaTeX reports with calculated robustness and prescription simulation")
             robustness = app.run_robustness(details)

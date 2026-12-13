@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +33,10 @@ _SERIES_THRESHOLD = 1e-2
 _DIRECT_Q_FRACTION = 0.25
 DEFAULT_SIMULATION_SETS = 1_000_000
 DEFAULT_SIMULATION_SEED = 0
-RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness", "Monte Carlo")
+MONTE_CARLO_TEST = "Monte Carlo"
+EXACT_PERMUTATION_TEST = "Exact permutation"
+PRESCRIPTION_TEST_METHODS = (MONTE_CARLO_TEST, EXACT_PERMUTATION_TEST)
+RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness", "p-value test")
 
 # Symbolic signed-RD reconstruction and cumulative-hazard ratio.
 AB = sp.symbols("alpha_over_beta", positive=True, real=True)
@@ -1783,6 +1787,7 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
         "source_result": r,
         "robustness": None,
         "simulation": None,
+        "permutation": None,
     }
     analysis["clinical"] = (clinical_evaluation(analysis, _progress_span(progress, .3, 1))
                             if include_clinical else None)
@@ -2120,6 +2125,148 @@ def analysis_summary(a):
     return rows
 
 
+def _fraction_assignments(indices):
+    """Generate unique permutations of a sorted list of fraction-count indices."""
+    values = list(indices)
+    while True:
+        yield tuple(values)
+        i = len(values) - 2
+        while i >= 0 and values[i] >= values[i + 1]:
+            i -= 1
+        if i < 0:
+            return
+        j = len(values) - 1
+        while values[j] <= values[i]:
+            j -= 1
+        values[i], values[j] = values[j], values[i]
+        values[i + 1:] = reversed(values[i + 1:])
+
+
+def _permutation_screen(ab, grid, doses, fraction_counts, compare_sse, sd_is_objective):
+    """Build shortcuts that leave ambiguous assignments to the original optimizer."""
+    n = len(doses)
+    cells = n * len(fraction_counts)
+    points = min(257, len(grid), max(2, 1_000_000 // cells))
+    q = grid[np.linspace(0, len(grid) - 1, points, dtype=int)]
+    per_fraction = doses[:, None] / fraction_counts
+    branch, reserve, rate = _signed_rd_parameters(ab, q)
+    effect = _fraction_effect_values(
+        q[:, None, None], branch[:, None, None], reserve[:, None, None],
+        rate[:, None, None], per_fraction,
+    ) * (REFERENCE_DOSE_GY * fraction_counts)
+    reference = _fraction_effect_values(q, branch, reserve, rate, REFERENCE_DOSE_GY)
+    padding = compare_sse * 1e-10 + 1e-9
+    rows = np.arange(n)
+    first, second = np.triu_indices(n, 1)
+
+    def classify(assignments):
+        qualified = np.zeros(len(assignments), dtype=bool)
+        unresolved = np.zeros(len(assignments), dtype=bool)
+
+        def search(ids, left, right):
+            ids = ids[~qualified[ids]]
+            if not ids.size:
+                return
+            pairs = assignments[ids]
+            # The effect F(d) decreases with q on both branches and is continuous at zero.
+            # In F(d), |q|*(1-exp(-s*d)) grows with |q| because |q|*s and
+            # (1-exp(-s*d))/(s*d) both grow. Bound the ratio by opposite endpoints.
+            lower = effect[right, rows, pairs] / reference[left]
+            upper = effect[left, rows, pairs] / reference[right]
+            lower -= 1e-11 * np.abs(lower)
+            upper += 1e-11 * np.abs(upper)
+            gaps = np.maximum(lower[:, first] - upper[:, second],
+                              lower[:, second] - upper[:, first])
+            # SSE is the sum of squared pairwise differences divided by n.
+            possible = np.sum(np.maximum(gaps, 0)**2, axis=1) <= n * (compare_sse + padding)
+            ids, pairs = ids[possible], pairs[possible]
+            if sd_is_objective and ids.size:
+                found = np.zeros(len(ids), dtype=bool)
+                for endpoint in (left, right):
+                    values = effect[endpoint, rows, pairs] / reference[endpoint]
+                    sse = np.sum((values - values.mean(axis=1, keepdims=True))**2, axis=1)
+                    found |= sse < compare_sse - padding
+                qualified[ids[found]] = True
+                ids = ids[~found]
+            if right - left <= 1:
+                unresolved[ids] = True
+            elif ids.size:
+                middle = (left + right) // 2
+                search(ids, left, middle)
+                search(ids, middle, right)
+
+        search(np.arange(len(assignments)), 0, len(q) - 1)
+        return int(qualified.sum()), np.flatnonzero(unresolved & ~qualified)
+
+    return classify
+
+
+def run_permutation_test(analysis, *, progress=None):
+    """Rank the observed sample SD among all distinct fraction-count assignments."""
+    fitted = analysis["source_result"]
+    schedules = fitted["schedules"]
+    doses = np.array([p.total_gy for p in schedules])
+    fractions, repeats = np.unique([p.fractions for p in schedules], return_counts=True)
+    size = len(schedules)
+    total = math.factorial(size) // math.prod(math.factorial(int(k)) for k in repeats)
+    observed = float(fitted["sample_sd"][fitted["idx"]])
+    if not math.isfinite(observed):
+        raise ValueError("The observed EQD2 dispersion must be finite.")
+
+    _report_progress(progress, 0, "Preparing the exact permutation test")
+    hits = total
+    # A single assignment or equal total doses gives the observed SD for every pairing.
+    if total > 1 and np.ptp(doses) > 0:
+        ab, start, stop, step = (
+            fitted[key] for key in ("ab", "search_start", "search_end", "search_step")
+        )
+        method = fitted["method"]
+        scale = float(np.max(np.abs(fitted["eqd2"][fitted["idx"]])))
+        threshold = observed + 64 * np.finfo(float).eps * scale
+        grid = grid_values(start, stop, step)
+        compare_sse = (size - 1) * threshold**2
+        classify = _permutation_screen(
+            ab, grid, doses, fractions, compare_sse, sd_is_objective=method in ("sse", "sd"),
+        )
+        # Reuse the finer bounds from the simulation for ambiguous pairings.
+        refine_rank = _simulation_screen(ab, grid, compare_sse, method)
+        assignments = _fraction_assignments(np.repeat(np.arange(len(fractions)), repeats))
+        batch_size = max(1, min(2048, 100_000 // (size * size)))
+        examined, hits = 0, 0
+        while batch := list(islice(assignments, batch_size)):
+            _report_progress(progress, examined / total,
+                             f"Evaluating pairings {examined + 1:,} to "
+                             f"{examined + len(batch):,} of {total:,}")
+            indices = np.asarray(batch)
+            definite_hits, unresolved = classify(indices)
+            hits += definite_hits
+            if unresolved.size:
+                totals = np.broadcast_to(doses, (unresolved.size, size))
+                further_hits, candidates = refine_rank(totals, fractions[indices[unresolved]])
+                hits += further_hits
+                unresolved = unresolved[candidates]
+            for index in unresolved:
+                rows = [(row.name, row.total_gy, int(fractions[k]))
+                        for row, k in zip(schedules, indices[index], strict=True)]
+                part = _progress_span(progress, (examined + index) / total,
+                                      (examined + index + 1) / total,
+                                      "Reoptimizing a permuted prescription set")
+                fit = analyze(ab, start, stop, step, rows, method=method, progress=part)
+                hits += int(fit["sample_sd"][fit["idx"]] <= threshold)
+            examined += len(batch)
+
+    _report_progress(progress, 1, "Exact permutation test complete")
+    return {
+        "method": "Exact",
+        "observed_SD_Gy": observed,
+        "prescriptions_per_set": size,
+        "distinct_assignments": total,
+        "evaluated_assignments": total,
+        "qualifying_assignments": hits,
+        "p_value": hits / total,
+    }
+
+
 def _random_prescription_generator(schedules, seed):
     """Draw continuous total doses and integer counts within the observed bounds."""
     min_total, max_total = (fn(p.total_gy for p in schedules) for fn in (min, max))
@@ -2320,7 +2467,7 @@ def run_prescription_simulation(analysis, samples=DEFAULT_SIMULATION_SETS, *,
     }
 
 
-def _simulation_p_text(result):
+def _prescription_p_text(result):
     return np.format_float_positional(result["p_value"], precision=8, fractional=False, trim="-")
 
 
@@ -2554,6 +2701,8 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         tables["robustness_summary"] = [
             {"metric": k, "value": v} for k, v in robust_summary.items()
         ]
+    if permutation := a.get("permutation"):
+        tables["permutation_test"] = [permutation]
     if simulation := a.get("simulation"):
         tables["random_prescription_simulation"] = [
             {key: value for key, value in simulation.items() if key != "simulated_SDs_Gy"}
@@ -2711,7 +2860,7 @@ def _clinical_report_blocks(detail, figure):
     return blocks
 
 
-def _results_report_blocks(detail, figures):
+def _results_report_blocks(detail, figures, test_method=MONTE_CARLO_TEST):
     """Assemble the manuscript-style Results section for each output format."""
     from statistics import mean, stdev
 
@@ -2750,7 +2899,6 @@ def _results_report_blocks(detail, figures):
     boundary_note = " The minimum was at a search endpoint." if detail["boundary"] else ""
     descriptors = (f"the corresponding RD pair (r, s) = ({detail['r']:.4f}, {detail['s']:.4f} Gy⁻¹)"
                    if detail["s"] is not None else f"the corresponding RD resilience r = {detail['r']:.4f}")
-    simulation = detail["simulation"]
     blocks.append(("text",
         f"At an input α/β of {detail['input_alpha_beta']:g} Gy, minimizing the {criterion} of RD EQD2 "
         f"yielded Dq = {detail['D_q']:.4f} Gy, with a minimum of "
@@ -2758,25 +2906,38 @@ def _results_report_blocks(detail, figures):
         f"The resulting distribution had a mean EQD2 of {rd['mean']:.2f} Gy, a sample SD of "
         f"{rd['SD']:.2f} Gy, and an RSD of {rd['RSD']:.2f}%, with values ranging from "
         f"{rd['minimum']:.2f} to {rd['maximum']:.2f} Gy.{boundary_note}"))
-    blocks.append(("text",
-        f"Each of the {simulation['generated_sets']:,} independently generated sets contained "
-        f"{simulation['prescriptions_per_set']} prescriptions. Total dose was sampled uniformly "
-        f"from the continuous interval {simulation['min_total_dose_Gy']:g} to "
-        f"{simulation['max_total_dose_Gy']:g} Gy, and fraction count was independently sampled "
-        f"uniformly from the integers {simulation['min_fraction_count']} through "
-        f"{simulation['max_fraction_count']}. Each set used the original trial-q "
-        f"search from {result['search_start']:g} to {result['search_end']:g} Gy in "
-        f"{result['search_step']:g} Gy increments and the same optimization criterion "
-        f"(random seed {simulation['seed']}). "
-        f"{simulation['qualifying_generated_sets']:,} of {simulation['generated_sets']:,} generated sets "
-        f"had a sample SD at or below the observed SD of {simulation['observed_SD_Gy']:.2f} Gy. "
-        f"Including the observed set gave B = {simulation['qualifying_sets']:,} among "
-        f"M = {simulation['total_sets']:,} sets, yielding p = {_simulation_p_text(simulation)}."))
-    if simulation["minimum_simulated_SD_Gy"] is not None:
-        sd_summary = f"The minimum generated SD was {simulation['minimum_simulated_SD_Gy']:.2f} Gy."
-        if simulation["median_simulated_SD_Gy"] is not None:
-            sd_summary += f" The median generated SD was {simulation['median_simulated_SD_Gy']:.2f} Gy."
-        blocks.append(("text", sd_summary))
+    if test_method == EXACT_PERMUTATION_TEST:
+        permutation = detail["permutation"]
+        blocks.append(("text",
+            "The exact permutation test held total doses fixed and enumerated the distinct "
+            "reassignments of the observed fraction counts, including the observed pairing. "
+            f"Each pairing used the original trial-q search from {result['search_start']:g} to "
+            f"{result['search_end']:g} Gy in {result['search_step']:g} Gy increments and the same "
+            f"optimization criterion. At or below the observed sample SD of "
+            f"{permutation['observed_SD_Gy']:.2f} Gy were B = {permutation['qualifying_assignments']:,} "
+            f"of M = {permutation['evaluated_assignments']:,} pairings, "
+            f"yielding p = {_prescription_p_text(permutation)}."))
+    else:
+        simulation = detail["simulation"]
+        blocks.append(("text",
+            f"For the Monte Carlo test, each of the {simulation['generated_sets']:,} independently generated sets contained "
+            f"{simulation['prescriptions_per_set']} prescriptions. Total dose was sampled uniformly "
+            f"from the continuous interval {simulation['min_total_dose_Gy']:g} to "
+            f"{simulation['max_total_dose_Gy']:g} Gy, and fraction count was independently sampled "
+            f"uniformly from the integers {simulation['min_fraction_count']} through "
+            f"{simulation['max_fraction_count']}. Each set used the original trial-q "
+            f"search from {result['search_start']:g} to {result['search_end']:g} Gy in "
+            f"{result['search_step']:g} Gy increments and the same optimization criterion "
+            f"(random seed {simulation['seed']}). "
+            f"{simulation['qualifying_generated_sets']:,} of {simulation['generated_sets']:,} generated sets "
+            f"had a sample SD at or below the observed SD of {simulation['observed_SD_Gy']:.2f} Gy. "
+            f"Including the observed set gave B = {simulation['qualifying_sets']:,} among "
+            f"M = {simulation['total_sets']:,} sets, yielding p = {_prescription_p_text(simulation)}."))
+        if simulation["minimum_simulated_SD_Gy"] is not None:
+            sd_summary = f"The minimum generated SD was {simulation['minimum_simulated_SD_Gy']:.2f} Gy."
+            if simulation["median_simulated_SD_Gy"] is not None:
+                sd_summary += f" The median generated SD was {simulation['median_simulated_SD_Gy']:.2f} Gy."
+            blocks.append(("text", sd_summary))
     blocks.append(("figure", figures["dispersion"],
         "EQD2 versus dose per fraction. Blue circles show RD values, the solid blue line marks "
         "the RD mean, and the shaded band extends one sample SD on either side."
@@ -3074,17 +3235,27 @@ def _write_report_pdf(path, blocks):
     document.build(flow)
 
 
-def export_complete_report(analysis, destination, format_name, alpha_beta_values=None, progress=None):
-    """Export one set with robustness, a random prescription simulation, and its figures."""
+def export_complete_report(
+    analysis, destination, format_name, alpha_beta_values=None, progress=None, *,
+    test_method=MONTE_CARLO_TEST, samples=DEFAULT_SIMULATION_SETS,
+    seed=DEFAULT_SIMULATION_SEED, full_distribution=False,
+):
+    """Export one set with robustness, its chosen p-value test, and figures."""
     import shutil
     import tempfile
     from itertools import count
 
     detail = dict(analysis)
     run_robustness(detail, alpha_beta_values, _progress_span(progress, 0, .30))
-    if detail.get("simulation") is None:
+    test_progress = _progress_span(progress, .30, .64)
+    if test_method == EXACT_PERMUTATION_TEST:
+        if detail.get("permutation") is None:
+            detail["permutation"] = run_permutation_test(detail, progress=test_progress)
+    elif test_method != MONTE_CARLO_TEST:
+        raise ValueError("Choose Monte Carlo or Exact permutation.")
+    elif detail.get("simulation") is None:
         detail["simulation"] = run_prescription_simulation(
-            detail, progress=_progress_span(progress, .30, .64)
+            detail, samples, seed=seed, full_distribution=full_distribution, progress=test_progress
         )
     destination = Path(destination)
     latex = format_name == "LaTeX"
@@ -3107,7 +3278,7 @@ def export_complete_report(analysis, destination, format_name, alpha_beta_values
             figures["clinical"] = scratch / _plot_filename("clinical", detail["clinical"], suffix)
             export_clinical_plot(detail["clinical"], figures["clinical"],
                                  show_beta=False, show_summary=False, show_clinical_trend=False)
-        blocks = _results_report_blocks(detail, figures)
+        blocks = _results_report_blocks(detail, figures, test_method)
         _report_progress(progress, .91, "Writing the Results report")
         filename = "CompleteResultsReport" + REPORT_FORMATS[format_name]
         writer = {"LaTeX": _write_report_latex, "Word": _write_report_word, "PDF": _write_report_pdf}[format_name]
@@ -4968,29 +5139,66 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         ),
         name_width=140,
     )
+    test_controls = ttk.Frame(simulation_page)
+    test_controls.pack(fill="x", pady=(0, 8))
+    ttk.Label(test_controls, text="Prescription generation").pack(side="left", padx=(0, 7))
+    test_method = tk.StringVar(value=MONTE_CARLO_TEST)
+    method_selector = ttk.Combobox(
+        test_controls, textvariable=test_method, state="readonly",
+        values=PRESCRIPTION_TEST_METHODS, width=19,
+    )
+    method_selector.pack(side="left", padx=(0, 15))
+
     simulation_controls = ttk.Frame(simulation_page)
     simulation_controls.pack(fill="x", pady=(0, 8))
     simulation_samples = tk.StringVar(value=str(DEFAULT_SIMULATION_SETS))
     simulation_seed = tk.StringVar(value=str(DEFAULT_SIMULATION_SEED))
     simulation_full = tk.BooleanVar(value=False)
+    sampling_inputs = []
     for label, variable in (("Total sets (M)", simulation_samples), ("Seed", simulation_seed)):
         ttk.Label(simulation_controls, text=label).pack(side="left")
         entry = ttk.Entry(simulation_controls, textvariable=variable, width=10)
         _validate_numeric_entry(entry, integer=True)
         entry.pack(side="left", padx=(7, 15))
-    ttk.Checkbutton(simulation_page, text="Fit all generated sets for SD export",
-                    variable=simulation_full).pack(anchor="w", pady=(0, 8))
-    simulation_note = tk.StringVar()
-    ttk.Label(simulation_page, textvariable=simulation_note, justify="left", wraplength=650).pack(anchor="w")
+        sampling_inputs.append(entry)
+    fit_all = ttk.Checkbutton(simulation_page, text="Fit all generated sets for SD export",
+                              variable=simulation_full)
+    fit_all.pack(anchor="w", pady=(0, 8))
+    sampling_inputs.append(fit_all)
+    test_note = tk.StringVar()
+    ttk.Label(simulation_page, textvariable=test_note, justify="left", wraplength=650).pack(anchor="w")
 
-    def refresh_simulation():
-        result = current()["simulation"]
+    def sampling_options():
+        return {"samples": int(simulation_samples.get()), "seed": int(simulation_seed.get()),
+                "full_distribution": simulation_full.get()}
+
+    def refresh_prescription_test():
+        exact = test_method.get() == EXACT_PERMUTATION_TEST
+        for widget in sampling_inputs:
+            widget.state(("disabled",) if exact else ("!disabled",))
+        detail = current()
+        if exact:
+            result = detail["permutation"]
+            if result is None:
+                test_note.set("Keep total doses fixed and enumerate all distinct reassignments of "
+                              "the observed fraction counts. The observed pairing is included.")
+                return
+            test_note.set(
+                f"Exact permutation result   p = B/M = {_prescription_p_text(result)}\n"
+                f"Pairings at or below observed (B)   "
+                f"{result['qualifying_assignments']:,} of {result['evaluated_assignments']:,}\n"
+                f"Prescriptions per set   {result['prescriptions_per_set']}\n"
+                f"Observed sample SD   {result['observed_SD_Gy']:.4g} Gy"
+            )
+            return
+
+        result = detail["simulation"]
         if result is None:
-            simulation_note.set("M includes the observed set. Each generated set matches the selected set's "
-                                "prescription count and uses its total-dose and fraction-count bounds.")
+            test_note.set("Draw total doses and fraction counts independently within the observed "
+                          "bounds. M includes the observed set.")
             return
         lines = [
-            f"Monte Carlo result   p = B/M = {_simulation_p_text(result)}",
+            f"Monte Carlo result   p = B/M = {_prescription_p_text(result)}",
             f"Sets at or below observed (B)   {result['qualifying_sets']:,} of {result['total_sets']:,}",
             f"Generated sets at or below observed   "
             f"{result['qualifying_generated_sets']:,} of {result['generated_sets']:,}",
@@ -5002,26 +5210,31 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         if result["median_simulated_SD_Gy"] is not None:
             lines.append(f"Median generated SD   {result['median_simulated_SD_Gy']:.4g} Gy")
         lines.append(f"Generator seed   {result['seed']}")
-        simulation_note.set("\n".join(lines))
+        test_note.set("\n".join(lines))
 
-    def calculate_simulation():
+    def calculate_prescription_test():
+        method = test_method.get()
+        detail = current()
         try:
-            detail = current()
-            samples = int(simulation_samples.get())
-            seed = int(simulation_seed.get())
-            full_distribution = simulation_full.get()
-            result = run_with_progress(window, "Random prescription simulation",
-                lambda report: run_prescription_simulation(
-                    detail, samples, seed=seed, full_distribution=full_distribution, progress=report))
-            detail["simulation"] = result
-            refresh_simulation()
+            if method == EXACT_PERMUTATION_TEST:
+                detail["permutation"] = run_with_progress(
+                    window, method, lambda report: run_permutation_test(detail, progress=report)
+                )
+            else:
+                options = sampling_options()
+                detail["simulation"] = run_with_progress(
+                    window, method,
+                    lambda report: run_prescription_simulation(detail, progress=report, **options),
+                )
+            refresh_prescription_test()
         except CalculationCancelled:
-            refresh_simulation()
+            refresh_prescription_test()
         except Exception as exc:
-            messagebox.showerror("Random prescription simulation", str(exc), parent=window)
+            messagebox.showerror(method, str(exc), parent=window)
 
-    ttk.Button(simulation_controls, text="Run simulation", command=calculate_simulation).pack(
-        side="left", padx=5
+    method_selector.bind("<<ComboboxSelected>>", lambda _event: refresh_prescription_test())
+    ttk.Button(test_controls, text="Run p-value test", command=calculate_prescription_test).pack(
+        side="left"
     )
 
     def refresh_robustness():
@@ -5094,10 +5307,18 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             row=1, column=1, sticky="ew"
         )
 
+        selected_method = test_method.get()
+        ttk.Label(body, text=f"p-value test   {selected_method}").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+
         def save_report():
             try:
                 values = sensitivity_values()
                 choice = fmt.get()
+                test_options = {}
+                if selected_method == MONTE_CARLO_TEST and detail["simulation"] is None:
+                    test_options = sampling_options()
                 if choice == "LaTeX":
                     destination = filedialog.askdirectory(parent=dialog, title="Choose a folder for the LaTeX report")
                 else:
@@ -5112,7 +5333,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
                 if choice != "LaTeX" and Path(destination).suffix.casefold() != suffix:
                     raise ValueError(f"Use a {suffix} filename for {choice}.")
                 path = run_with_progress(dialog, "Preparing complete report",
-                    lambda report: export_complete_report(detail, destination, choice, values, report))
+                    lambda report: export_complete_report(
+                        detail, destination, choice, values, report,
+                        test_method=selected_method, **test_options,
+                    ))
                 dialog.destroy()
                 messagebox.showinfo("Complete report", f"Saved {path}", parent=window)
             except CalculationCancelled:
@@ -5120,8 +5344,8 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             except Exception as exc:
                 messagebox.showerror("Complete report", str(exc), parent=dialog)
 
-        ttk.Button(body, text="Cancel", command=dialog.destroy).grid(row=2, column=0, pady=(12, 0))
-        ttk.Button(body, text="Export…", command=save_report).grid(row=2, column=1, pady=(12, 0))
+        ttk.Button(body, text="Cancel", command=dialog.destroy).grid(row=3, column=0, pady=(12, 0))
+        ttk.Button(body, text="Export…", command=save_report).grid(row=3, column=1, pady=(12, 0))
         add_dialog_menu(dialog, (("Export…", save_report), ("Cancel", dialog.destroy)))
 
     def export_tables_dialog():
@@ -5254,7 +5478,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         for control in beta_controls:
             control.configure(state="normal" if clinical and clinical["beta"] else "disabled")
         refresh_robustness()
-        refresh_simulation()
+        refresh_prescription_test()
         redraw()
         redraw_clinical()
         update_plot_actions()
