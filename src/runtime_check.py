@@ -816,25 +816,40 @@ def check_prescription_simulation(app):
 
 def check_permutation_test(app):
     from itertools import permutations
+    from unittest.mock import patch
+
+    import numpy as np
 
     rows = [("A", 60, 20), ("B", 62, 20), ("C", 70, 28), ("D", 70, 4)]
-    assignments = set(permutations(row[2] for row in rows))
+    counts = [row[2] for row in rows]
+    assignments = set(permutations(counts))
     assert len(assignments) == 12
     for objective in ("sse", "sd", "range"):
         fit = app.analyze(1.5, -7, 7, .25, rows, method=objective)
         observed = fit["sample_sd"][fit["idx"]]
         detail = {"source_result": fit}
         result = app.run_permutation_test(detail)
-        hits = 0
-        for assignment in assignments:
+        def qualifies(assignment):
             permuted = [(name, dose, count)
                         for (name, dose, _), count in zip(rows, assignment, strict=True)]
             refit = app.analyze(1.5, -7, 7, .25, permuted, method=objective)
-            hits += int(refit["sample_sd"][refit["idx"]] <= observed + 1e-12)
+            return refit["sample_sd"][refit["idx"]] <= observed + 1e-12
+
+        hits = sum(qualifies(assignment) for assignment in assignments)
         assert result["method"] == "Exact"
         assert result["evaluated_assignments"] == result["distinct_assignments"] == 12
         assert result["qualifying_assignments"] == hits > 0
         assert result["p_value"] == hits / 12
+        rng = np.random.default_rng(45)
+        hits = sum(qualifies(rng.permutation(counts)) for _ in range(18))
+        sampled = app.run_permutation_test(detail, "Sampled", 18, seed=45)
+        assert sampled["qualifying_assignments"] == hits
+        assert sampled["distinct_assignments"] == 12 and sampled["evaluated_assignments"] == 18
+        assert sampled["p_value"] == (hits + 1) / 19 and sampled["seed"] == 45
+        assert app.run_permutation_test(detail, "Automatic") == dict(result, mode="Automatic")
+        with patch.object(app, "EXACT_PERMUTATION_LIMIT", 11):
+            automatic = app.run_permutation_test(detail, "Automatic", 18, seed=45)
+        assert automatic == dict(sampled, mode="Automatic")
 
     for tied, total in (([("A", 40, 4), ("B", 40, 5)], 2),
                         ([("A", 40, 4), ("B", 50, 4)], 1)):
@@ -927,6 +942,14 @@ def check_complete_report(app, folder):
     assert "The exact permutation test held total doses fixed" in exact_text
     assert f"yielding p = {app._prescription_p_text(permutation)}." in exact_text
     detail["permutation"] = permutation
+    sampled_word = app.export_complete_report(
+        detail, folder / "sampled.docx", "Word", test_method=app.PERMUTATION_TEST,
+        permutation_mode="Sampled", permutation_samples=17, permutation_seed=45,
+    )
+    sampled_text = "\n".join(p.text for p in Document(sampled_word).paragraphs)
+    assert "The sampled permutation test held total doses fixed" in sampled_text
+    assert "17 draws with replacement (random seed 45)" in sampled_text
+    assert "of M = 18 pairings" in sampled_text
     [data] = app.export_analysis_tables(detail, folder, "json")
     tables = json.loads(data.read_text(encoding="utf-8"))["tables"]
     assert tables["permutation_test"] == [permutation]
@@ -1610,46 +1633,73 @@ def check_gui(app, db_path, result):
                 assert lower < float(calibration["Optimal Dq (Gy)"]) < upper
                 button("p-value test").invoke()
                 assert result_tabs.tab(result_tabs.select(), "text") == "p-value test"
-                simulation_panel = root.nametowidget(result_tabs.select())
-                generation = next(
-                    w for w in children(simulation_panel) if isinstance(w, ttk.Combobox)
-                )
-                assert generation.get() == app.MONTE_CARLO_TEST
+                test_panel = root.nametowidget(result_tabs.select())
+                test_tabs = next(w for w in children(test_panel) if isinstance(w, ttk.Notebook))
+                assert [test_tabs.tab(page, "text") for page in test_tabs.tabs()] == [
+                    "Monte Carlo", "Permutation",
+                ]
+                mc_page, perm_page = [root.nametowidget(page) for page in test_tabs.tabs()]
+                assert test_tabs.select() == str(mc_page)
+
+                def test_readout(page):
+                    label = next(
+                        w for w in children(page)
+                        if isinstance(w, ttk.Label) and w.cget("textvariable")
+                    )
+                    return str(root.getvar(label.cget("textvariable")))
+
                 total_sets, seed = [
-                    w for w in children(simulation_panel)
-                    if isinstance(w, ttk.Entry) and w is not generation
+                    w for w in children(mc_page) if isinstance(w, ttk.Entry)
                 ]
                 assert total_sets.get() == "1000000" and seed.get() == "0"
                 total_sets.delete(0, "end")
                 total_sets.insert(0, "31")
-                run_test = button("Run p-value test", simulation_panel)
-                run_test.invoke()
-                readout = next(
-                    w
-                    for w in children(simulation_panel)
-                    if isinstance(w, ttk.Label) and w.cget("textvariable")
-                )
-                monte_carlo = str(root.getvar(readout.cget("textvariable")))
+                seed.delete(0, "end")
+                seed.insert(0, "19")
+                button("Run simulation", mc_page).invoke()
+                monte_carlo = test_readout(mc_page)
                 assert "p = B/M" in monte_carlo and "of 31" in monte_carlo
+                assert "Generator seed   19" in monte_carlo
                 assert f"Prescriptions per set   {original_count - 1}" in monte_carlo
-                generation.set(app.EXACT_PERMUTATION_TEST)
-                generation.event_generate("<<ComboboxSelected>>")
+
+                test_tabs.select(perm_page)
                 root.update()
-                assert total_sets.instate(["disabled"]) and seed.instate(["disabled"])
-                exact_result = {"p_value": .125, "qualifying_assignments": 3,
-                                "evaluated_assignments": 24, "observed_SD_Gy": 1.5,
-                                "prescriptions_per_set": original_count - 1}
+                mode = next(w for w in children(perm_page) if isinstance(w, ttk.Combobox))
+                assert mode.get() == "Automatic"
+                assert tuple(mode.cget("values")) == ("Automatic", "Sampled", "Exact")
+                draws, perm_seed = [
+                    w for w in children(perm_page) if isinstance(w, ttk.Entry) and w is not mode
+                ]
+                assert draws.get() == "10000" and perm_seed.get() == "0"
+                assert draws.instate(["disabled"]) and perm_seed.instate(["disabled"])
+                mode.set("Sampled")
+                mode.event_generate("<<ComboboxSelected>>")
+                root.update()
+                assert draws.instate(["!disabled"]) and perm_seed.instate(["!disabled"])
+                draws.delete(0, "end")
+                draws.insert(0, "17")
+                perm_seed.delete(0, "end")
+                perm_seed.insert(0, "45")
+                button("Run permutation test", perm_page).invoke()
+                assert "Sampled permutation result   p = B/M" in test_readout(perm_page)
+                assert "of 18" in test_readout(perm_page)
+                assert "Random draws   17   Seed   45" in test_readout(perm_page)
+
+                mode.set("Exact")
+                mode.event_generate("<<ComboboxSelected>>")
+                root.update()
+                assert draws.instate(["disabled"]) and perm_seed.instate(["disabled"])
+                exact_result = {"mode": "Exact", "method": "Exact", "p_value": .125,
+                                "qualifying_sets": 3, "total_sets": 24,
+                                "distinct_assignments": 24, "observed_SD_Gy": 1.5}
                 with patch.object(app, "run_permutation_test", return_value=exact_result) as exact:
-                    run_test.invoke()
-                    exact.assert_called_once()
-                assert "Exact permutation result   p = B/M = 0.125" in str(
-                    root.getvar(readout.cget("textvariable"))
-                )
-                generation.set(app.MONTE_CARLO_TEST)
-                generation.event_generate("<<ComboboxSelected>>")
-                root.update()
-                assert not total_sets.instate(["disabled"])
-                assert str(root.getvar(readout.cget("textvariable"))) == monte_carlo
+                    button("Run permutation test", perm_page).invoke()
+                    assert exact.call_args.kwargs["mode"] == "Exact"
+                    assert "samples" not in exact.call_args.kwargs
+                assert "Exact permutation result   p = B/M = 0.125" in test_readout(perm_page)
+                test_tabs.select(mc_page)
+                assert total_sets.get() == "31" and seed.get() == "19"
+                assert test_readout(mc_page) == monte_carlo
                 embedded_clinical = next(
                     page for page in result_tabs.tabs()
                     if result_tabs.tab(page, "text") == "Clinical evaluation"
@@ -2393,7 +2443,7 @@ def run_checks(report_path, include_gui=True):
             check_prescription_simulation(app)
             passed("Random prescription simulations are reproducible and agree with direct refits")
             check_permutation_test(app)
-            passed("Exact permutation ranks agree with direct refits and handle repeated counts")
+            passed("Exact and sampled permutation ranks agree with direct refits and handle repeated counts")
             check_complete_report(app, folder)
             passed("Complete Word, PDF, and LaTeX reports with calculated robustness and prescription simulation")
             robustness = app.run_robustness(details)
