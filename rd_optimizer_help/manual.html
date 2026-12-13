@@ -183,17 +183,21 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       <strong>Optimized set</strong>. Review the observation count, means, ranges, and, when defined,
       the fitted linear trend and R².</li>
     <li>Open <strong>Plot</strong> within <strong>Clinical evaluation</strong>. Each included row with
-      an outcome contributes a point at its fitted RD EQD2 and observed local control. All included
-      prescriptions contribute to D<sub>q</sub> through dose and fraction count.</li>
+      an outcome contributes a point at its fitted RD EQD2 and observed local control. Select
+      <strong>Show statistics</strong> for the observation count, mean LTC, and RD EQD2 span.
+      With <strong>Logistic TCP fit</strong> also selected, the box includes BED<sub>50</sub>
+      and γ<sub>50</sub> when estimable. All included prescriptions contribute to D<sub>q</sub>
+      through dose and fraction count.</li>
   </ol>
   <p>The analysis compares the RD and LQ EQD2 spans for the same rows with outcomes. When a compact
     majority subgroup meets the cluster rule, a shaded rectangle encloses it and the analysis reports
     its spans separately.</p>
-  <p>When the beta fit is available, <strong>Fitted beta mean</strong> shows the fitted conditional mean
-    and <strong>95% fitted beta interval</strong> shows the fitted 2.5th and 97.5th percentiles of local
-    control. Check the fit status in <strong>Analysis</strong>. A dose-dependent fit needs at least four
-    observations with variation in EQD2 and local control. At constant EQD2, an intercept-only fit needs
-    at least three varying outcomes.</p>
+  <p><strong>Logistic TCP fit</strong> shows the fitted control probability over the observed
+    RD EQD2 range. The fit uses RD BED and gives each prescription equal weight, including
+    observations at 0% or 100%. Open <strong>Analysis</strong> for BED<sub>50</sub>,
+    EQD2<sub>50</sub>, and the slope parameter γ<sub>50</sub>. A midpoint outside the observed
+    dose range is marked as extrapolated. For a time-specific fit, enter outcomes assessed at the
+    same follow-up time. The prostate preset includes extended follow-up outcomes.</p>
   <p class="related">See <a href="#save-plots">how to save the clinical figure</a> or
     <a href="https://github.com/JoliverApps/RD_Dq_Optimizer/blob/main/MATHEMATICS.md#enclosing-rectangles-and-clusters">read the cluster rule and span definitions on GitHub</a>.</p>
 
@@ -253,7 +257,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Use <strong>Plot-specific</strong> for figure overlays. The profile controls objective
       curves, minima, and bounds. Dispersion controls RD and LQ trends, means, reference line,
       RD SD band, and trend equations. Clinical controls the observed mean, linear fit, cluster,
-      and fitted beta overlays.</li>
+      and logistic TCP fit. The dispersion and clinical plots each have their own
+      <strong>Statistics position</strong> under <strong>Plot-specific</strong>.</li>
     <li>Click <strong>Save plot…</strong> to choose the output file, or <strong>Print plot…</strong>
       to open the system print dialog. Linux printing uses GTK 3 and Cairo.</li>
   </ol>
@@ -266,7 +271,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <ul>
     <li><strong>File → Export results…</strong> exports tables for the current or all optimized sets
       in CSV, Excel, TSV, JSON, or LaTeX. Include the optimization grid and calculated robustness
-      results as needed. Completed p-value test summaries and any generated SDs are included for their sets.</li>
+      results as needed. The clinical tables include the logistic TCP fit summary when outcomes are
+      present. Completed p-value test summaries and any generated SDs are included for their sets.</li>
     <li><strong>Prescriptions → Export prescription set…</strong> exports the checked rows of the
       viewed set in CSV, Excel, or JSON with the current α/β and recorded outcomes.
       Choose CSV for <a href="#import-csv">re-import</a> and keep the reference row checked to

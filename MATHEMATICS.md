@@ -161,7 +161,7 @@ and range(q) = max Eᵢ(q) − min Eᵢ(q). SSE and sample SD have the same mini
 
 The search evaluates the selected grid, including both interval endpoints and one zero when the interval spans it. An interior grid minimum is refined with a golden-section search within its neighboring grid cell. Each prescription set is optimized independently.
 
-For a tolerance p%, the profile bounds delimit the connected interval around the selected minimum where the profile measure is at most (1+p/100) times its minimum. SSE and SD optimization use sample SD as the profile measure; range optimization uses range. A missing bound indicates no crossing before the search endpoint.
+For a tolerance p%, the profile bounds delimit the connected interval around the selected minimum where the profile measure is at most (1+p/100) times its minimum. SSE and SD optimization use sample SD as the profile measure; range optimization uses range. Bisection locates the nearest threshold crossing on each side of the optimum when the search grid brackets it. A missing bound indicates no bracketed crossing before the search endpoint.
 
 Relative dispersion is reported as RSD = 100·SD/μ for the positive RD equivalent doses. A least-squares line E = intercept + b·d describes the trend against dose per fraction. The trend measure is
 
@@ -227,23 +227,29 @@ The app then checks whether a more compact subgroup is separated by a gap within
 
 If the initial search finds no separated subgroup and both axes vary, the app also considers consecutive subgroups whose spans are at most half the full range on both axes. It uses the same ranking and strict-majority requirement.
 
-### Beta regression
+### Logistic tumor control probability
 
-With observed control expressed as a proportion, the model uses a beta distribution with conditional mean $\mu_i$ and common precision $\phi>0$.
+Let $X_i$ be RD BED at the calibrated descriptors and $y_i$ the observed local control
+as a proportion. The fitted probability $P(X)$ follows a logistic dose–response curve.
 
 $$
-Y_i\mid E_i \sim \operatorname{Beta}\!\left(\mu_i\phi,(1-\mu_i)\phi\right),
-\qquad
-\operatorname{logit}(\mu_i)=b_0+b_1(E_i-\bar E).
+\operatorname{logit} P(X)=a+b(X-\bar X),\qquad
+\mathrm{BED}_{50}=\bar X-\frac{a}{b},\qquad
+\gamma_{50}=\frac{b\,\mathrm{BED}_{50}}{4}.
 $$
 
-Here $\bar E$ is the mean EQD2 of the observed prescriptions and $b_1$ is the logit slope per Gy. The parameters are estimated by maximum likelihood. A dose-dependent fit uses at least four observed prescriptions with varying EQD2 and local control. An intercept-only fit at constant EQD2 uses at least three varying outcomes. [Beta regression model](https://doi.org/10.1080/0266476042000214501)
+The fit minimizes $-\sum_i\{y_i\log P(X_i)+(1-y_i)\log[1-P(X_i)]\}$ with equal
+weight per prescription. Both 0% and 100% observations enter directly. An increasing
+fit requires variation in dose, a positive dose-response association, and sufficient
+overlap of outcomes to yield a finite slope. The app reports the 50% dose and
+dimensionless slope when the fitted midpoint is positive and marks extrapolation
+when it falls outside the observed interval.
+[Fractional logistic regression](https://doi.org/10.1002/%28SICI%291099-1255%28199611%2911%3A6%3C619%3A%3AAID-JAE418%3E3.0.CO%3B2-1)
+· [Logistic dose–response parameterization](https://pmc.ncbi.nlm.nih.gov/articles/PMC9339232/)
 
-When any observed proportion is exactly 0 or 1, the beta likelihood uses $[y_i(N-1)+0.5]/N$ for all $N$ observations. The scatter and basic analysis retain the original percentages. [Endpoint transformation](https://doi.org/10.1037/1082-989X.11.1.54)
-
-The curve shows $100\mu_i$ and the optional band shows the fitted beta distribution's 2.5th and 97.5th percentiles, expressed as percentages. The band describes conditional outcome variability at the fitted parameters. The app also reports the fitted mean and central interval at $\bar E$.
-
-The numerical fit evaluates the mean and its complement directly from opposite signs of the logit. This preserves precision when the mean approaches one. The observed points, descriptive statistics, and linear trend remain available whenever a beta fit is unavailable.
+For a fixed RD descriptor pair, BED is proportional to EQD2. The app uses this
+conversion to report $\mathrm{EQD2}_{50}$ and to plot the fitted curve over the
+observed EQD2 range.
 
 ## Implementation reference
 
@@ -263,7 +269,7 @@ The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
 | `run_permutation_test` | Compare fitted sample SD with exact or sampled reassignments of observed fraction counts |
 | `clinical_evaluation` | EQD2 and observed local control summary |
 | `_clinical_cluster` | Enclosing rectangle selection |
-| `_fit_control_beta`, `_beta_control_prediction` | Conditional beta fit, mean, and interval |
+| `_fit_control_logistic`, `_logistic_control_prediction` | Fractional logistic TCP fit and fitted control |
 
 ### Prescription data in Python
 

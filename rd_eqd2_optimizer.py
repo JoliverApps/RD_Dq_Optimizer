@@ -1597,7 +1597,7 @@ def draw_range_plot(ax, result):
         if settings["show_summary"]:
             minimum_label = {"sse": "Minimum sum of squared deviations",
                              "sd": "Minimum sample SD", "range": "Minimum EQD2 range"}[method]
-            objective_unit = " Gy²" if method == "sse" else " Gy"
+            objective_unit = r" Gy$^2$" if method == "sse" else " Gy"
             interval = (
                 f"{lower:.3f}–{upper:.3f} Gy"
                 if lower is not None and upper is not None
@@ -1859,81 +1859,58 @@ def _clinical_cluster(points, progress=None):
     return cluster
 
 
-def _fit_control_beta(eqd2, control, varying_dose, progress=None):
-    """Fit a logit mean and common precision by beta maximum likelihood."""
-    n = len(control)
-    if n < (4 if varying_dose else 3):
-        return None, (
-            "Regression with a beta distribution requires at least four outcomes with varying EQD2, "
-            "or three for a constant-EQD2 fit."
-        )
-    y = control / 100
-    if np.ptp(y) <= 1e-12:
-        return None, "Fitting a beta distribution requires variation in observed local control."
+def _fit_control_logistic(bed, control, progress=None):
+    """Fit an increasing TCP curve by equal-weight fractional logistic regression."""
     from scipy.optimize import minimize
-    from scipy.special import betaln, digamma, expit
+    from scipy.special import expit, logit
 
-    endpoints = bool(np.any((y == 0) | (y == 1)))
-    if endpoints:
-        y = (y * (n - 1) + 0.5) / n
+    _report_progress(progress, 0, "Fitting the logistic TCP curve")
+    if len(bed) < 2 or math.isclose(float(bed.min()), float(bed.max()), rel_tol=1e-12):
+        return None, "The logistic TCP fit requires observations at distinct RD BED values."
 
-    center = float(eqd2.mean())
-    scale = float(np.max(np.abs(eqd2 - center))) if varying_dose else 1.0
-    design = np.ones((n, 2 if varying_dose else 1))
-    if varying_dose:
-        design[:, 1] = (eqd2 - center) / scale
-    log_y, log_one_minus_y = np.log(y), np.log1p(-y)
-    logit_y = log_y - log_one_minus_y
+    y = control / 100
+    center = float(bed.mean())
+    scale = float(np.max(np.abs(bed - center)))
+    x = (bed - center) / scale
+    if np.ptp(y) == 0 or x @ (y - y.mean()) <= 0:
+        return None, "The observed outcomes do not support an increasing logistic TCP curve."
+    if bed[y < 1].max() <= bed[y > 0].min():
+        return None, "Perfect separation of the outcomes prevents a finite logistic TCP fit."
 
     def objective(params):
-        _report_progress(progress, 0, "Fitting the beta distribution")
-        logit_mean = design @ params[:-1]
-        mean, complement = expit(logit_mean), expit(-logit_mean)
-        phi = np.exp(params[-1])
-        a, b = mean * phi, complement * phi
-        likelihood = (a - 1) * log_y + (b - 1) * log_one_minus_y - betaln(a, b)
-        a_score = log_y - digamma(a) + digamma(phi)
-        b_score = log_one_minus_y - digamma(b) + digamma(phi)
-        mean_score = phi * mean * complement * (a_score - b_score)
-        gradient = np.r_[design.T @ mean_score, a @ a_score + b @ b_score]
-        return -likelihood.mean(), -gradient / n
+        _report_progress(progress, 0, "Fitting the logistic TCP curve")
+        log_odds = params[0] + params[1] * x
+        loss = y * np.logaddexp(0, -log_odds) + (1 - y) * np.logaddexp(0, log_odds)
+        residual = (1 - y) * expit(log_odds) - y * expit(-log_odds)
+        return loss.mean(), np.array([residual.mean(), (x * residual).mean()])
 
-    initial = np.clip(np.linalg.lstsq(design, logit_y, rcond=None)[0], -12, 12)
-    mu = expit(design @ initial)
-    residual_var = np.mean((y - mu) ** 2)
-    start_phi = np.clip(np.mean(mu * (1 - mu)) / max(residual_var, 1e-12) - 1, 0.1, 1e4)
-    bounds = [(-15, 15)] * len(initial) + [(math.log(1e-3), math.log(1e6))]
-    fit = minimize(
-        objective,
-        np.r_[initial, math.log(start_phi)],
-        jac=True,
-        method="L-BFGS-B",
-        bounds=bounds,
-        options={"gtol": 1e-7, "ftol": 1e-12},
-    )
-    _report_progress(progress, 1, "Beta distribution fit evaluated")
-    if not fit.success or not np.isfinite(fit.fun) or any(
-        value - lo < 1e-4 or hi - value < 1e-4 for value, (lo, hi) in zip(fit.x, bounds, strict=True)
-    ):
-        return None, "The outcomes do not support a stable beta distribution fit."
+    fit = minimize(objective, [logit(y.mean()), 0.0], jac=True, method="BFGS",
+                   options={"gtol": 1e-10})
+    intercept, scaled_slope = map(float, fit.x)
+    slope = scaled_slope / scale
+    score_norm = float(np.linalg.norm(fit.jac, ord=np.inf))
+    if (not math.isfinite(fit.fun) or not math.isfinite(slope) or slope <= 0
+            or not math.isfinite(score_norm) or score_norm > 1e-8):
+        return None, "The outcomes do not support a stable logistic TCP fit."
+
+    bed50 = center - intercept / slope
+    if not math.isfinite(bed50) or bed50 <= 0:
+        bed50 = None
     return {
         "center_Gy": center,
-        "intercept": float(fit.x[0]),
-        "slope_per_Gy": float(fit.x[1] / scale) if varying_dose else None,
-        "precision": math.exp(fit.x[-1]),
-        "adjusted_endpoints": endpoints,
+        "intercept": intercept,
+        "slope_per_Gy": slope,
+        "bed_range_Gy": (float(bed.min()), float(bed.max())),
+        "bed50_Gy": bed50,
+        "gamma50": bed50 * (slope / 4) if bed50 is not None else None,
     }, ""
 
 
-def _beta_control_prediction(fit, eqd2):
-    """Return the fitted mean and central 95% beta percentiles, in percent."""
-    from scipy.special import betaincinv, expit
+def _logistic_control_prediction(fit, bed):
+    """Return the fitted control percentage at the supplied RD BED values."""
+    from scipy.special import expit
 
-    eqd2 = np.asarray(eqd2)
-    logit_mean = fit["intercept"] + (fit["slope_per_Gy"] or 0) * (eqd2 - fit["center_Gy"])
-    mean = expit(logit_mean)
-    a, b = mean * fit["precision"], expit(-logit_mean) * fit["precision"]
-    return 100 * mean, 100 * betaincinv(a, b, 0.025), 100 * betaincinv(a, b, 0.975)
+    return 100 * expit(fit["intercept"] + fit["slope_per_Gy"] * (np.asarray(bed) - fit["center_Gy"]))
 
 
 def _clinical_eqd2_spans(points, rows):
@@ -1998,12 +1975,13 @@ def clinical_evaluation(analysis, progress=None):
             "indices": selected,
             **_clinical_eqd2_spans(subgroup, [observations[i] for i in selected]),
         }
+    bed = np.array([row["RD_BED_Gy"] for row in observations])
     try:
-        beta, beta_status = _fit_control_beta(eqd2, control, varying_dose,
-                                             _progress_span(progress, .60, .98))
+        logistic, logistic_status = _fit_control_logistic(bed, control, _progress_span(progress, .60, .98))
     except (ArithmeticError, ImportError, RuntimeError, ValueError) as exc:
-        # The optional beta fit must not discard the calibration or observed outcomes.
-        beta, beta_status = None, f"A beta distribution could not be fitted. {exc}"
+        logistic, logistic_status = None, f"The logistic TCP curve could not be fitted. {exc}"
+    if logistic is not None:
+        logistic["bed_per_eqd2"] = float(bed[0] / eqd2[0])
     _report_progress(progress, 1, "Clinical evaluation complete")
     return {
         "name": analysis["name"],
@@ -2015,8 +1993,8 @@ def clinical_evaluation(analysis, progress=None):
         "linear": trend,
         "cluster": cluster,
         **_clinical_eqd2_spans(points, observations),
-        "beta": beta,
-        "beta_status": beta_status,
+        "logistic": logistic,
+        "logistic_status": logistic_status,
     }
 
 
@@ -2056,26 +2034,23 @@ def clinical_basic_summary(clinical):
     return rows
 
 
-def clinical_beta_summary(clinical):
-    fit = clinical["beta"]
+def clinical_logistic_summary(clinical):
+    fit = clinical["logistic"]
     if fit is None:
-        return clinical["beta_status"]
-    mean, low, high = _beta_control_prediction(fit, fit["center_Gy"])
-    slope = (
-        f"Logit slope {fit['slope_per_Gy']:+.4g} per Gy"
-        if fit["slope_per_Gy"] is not None else "Constant-EQD2 fit"
-    )
-    summary = (
-        f"{slope} · Precision {fit['precision']:.4g}\n"
-        f"At {fit['center_Gy']:.2f} Gy, fitted mean {mean:.2f}% and "
-        f"central 95% fitted beta interval {low:.2f}–{high:.2f}%."
-    )
-    if fit["adjusted_endpoints"]:
-        summary += (
-            "\nWith 0% or 100% present, the beta fit transforms all proportions y "
-            "to (y × (N − 1) + 0.5) / N."
-        )
-    return summary
+        return clinical["logistic_status"]
+    low, high = fit["bed_range_Gy"]
+    bed50 = fit["bed50_Gy"]
+    lines = [
+        "Fractional logistic regression with equal weight per prescription.",
+        f"Observed RD BED: {low:.2f}–{high:.2f} Gy.",
+    ]
+    if bed50 is None:
+        lines.append("The fitted curve does not reach 50% at a positive BED.")
+    else:
+        extrapolated = " (extrapolated beyond the observed dose range)" if not low <= bed50 <= high else ""
+        lines.append(f"BED50: {bed50:.2f} Gy · EQD2 at 50%: {bed50 / fit['bed_per_eqd2']:.2f} Gy · "
+                     f"γ50: {fit['gamma50']:.3g}{extrapolated}")
+    return "\n".join(lines)
 
 
 def analysis_summary(a):
@@ -2673,6 +2648,7 @@ def _latex_escape(value):
         "α": r"$\alpha$",
         "β": r"$\beta$",
         "η": r"$\eta$",
+        "γ": r"$\gamma$",
         "²": r"$^2$",
         "⁻": r"$^-$",
         "¹": "1",
@@ -2728,7 +2704,7 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
     clinical = a.get("clinical")
     if clinical:
         rows = clinical_basic_summary(clinical)
-        rows.append(("Beta distribution fit", clinical_beta_summary(clinical)))
+        rows.append(("Logistic TCP fit", clinical_logistic_summary(clinical)))
         tables["clinical_evaluation"] = [{"metric": key, "value": value} for key, value in rows]
         tables["clinical_observations"] = _clinical_observation_rows(clinical)
     if a["robustness"]:
@@ -3342,7 +3318,7 @@ def export_complete_report(
             _report_progress(progress, .83, "Rendering observed local tumor control")
             figures["clinical"] = scratch / _plot_filename("clinical", detail["clinical"], suffix)
             export_clinical_plot(detail["clinical"], figures["clinical"],
-                                 show_beta=False, show_summary=False, show_clinical_trend=False)
+                                 show_summary=False, show_clinical_trend=False)
         blocks = _results_report_blocks(detail, figures, test_method)
         _report_progress(progress, .91, "Writing the Results report")
         filename = "CompleteResultsReport" + REPORT_FORMATS[format_name]
@@ -3650,13 +3626,13 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
                     lines.append(
                         rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}} = {summary['intercept']:.4f} {sign} {abs(slope):.4f}\,d$"
                     )
-            _place_dispersion_stats(ax, "\n".join(lines), [(x, y) for _, x, y, _ in points], legend, style)
+            _place_plot_stats(ax, "\n".join(lines), [(x, y) for _, x, y, _ in points], legend, style)
         if show_labels:
             _label_plot_points(ax, points, style)
     return ax
 
 
-def _place_dispersion_stats(ax, content, observations, legend, style):
+def _place_plot_stats(ax, content, observations, legend, style):
     from matplotlib.transforms import Bbox
 
     renderer = _figure_renderer(ax.figure)
@@ -3772,10 +3748,10 @@ def _place_plot_legend(ax, extent, style, *, handles=None):
 
 
 def draw_clinical_plot(
-    fig, clinical, show_beta=False, show_interval=False, show_labels=True, show_summary=True,
-    style=None, *, show_mean=True, show_clinical_trend=True, show_cluster=True
+    fig, clinical, show_labels=True, show_summary=True, style=None, *,
+    show_logistic=False, show_mean=True, show_clinical_trend=True, show_cluster=True
 ):
-    """Plot observations, descriptive statistics, and the bounded beta trend."""
+    """Plot observations, descriptive statistics, and the optional logistic TCP curve."""
     from matplotlib.patches import Rectangle
     from matplotlib.ticker import FixedLocator, MaxNLocator, PercentFormatter
 
@@ -3789,9 +3765,9 @@ def draw_clinical_plot(
         style = plot_output_defaults("clinical", clinical)
 
     height_pt = max(1, fig.get_figheight() * 72)
-    bottom = 0.20 if show_summary else min(0.28, 42 / height_pt)
-    top = 0.88 if show_summary else 1 - min(0.28, 52 / height_pt)
-    ax = fig.add_axes([0.14, bottom, 0.53 if show_summary else 0.81, top - bottom])
+    bottom = min(0.28, 42 / height_pt)
+    top = 1 - min(0.28, 52 / height_pt)
+    ax = fig.add_axes([0.14, bottom, 0.81, top - bottom])
     eqd2, control = clinical["points"].T
     low, high = clinical["minimum"], clinical["maximum"]
     x_extent = (low[0], high[0])
@@ -3817,17 +3793,11 @@ def draw_clinical_plot(
                  if trend["r_squared"] is not None else "Linear regression")
         ax.plot(dose_grid, values, color="#44566c", linestyle="--", label=label)
         y_ranges.append(values)
-    if (show_beta or show_interval) and clinical["beta"]:
-        beta_grid = dose_grid if low[0] < high[0] else low[0] + np.array([-0.8, 0.8])
-        x_extent = (beta_grid.min(), beta_grid.max())
-        mean, lower, upper = _beta_control_prediction(clinical["beta"], beta_grid)
-        if show_beta:
-            ax.plot(beta_grid, mean, color="#a34819", linewidth=1.8, label="Fitted beta mean")
-            y_ranges.append(mean)
-        if show_interval:
-            ax.fill_between(beta_grid, lower, upper, color="#f8e6d8",
-                            label="Central 95% fitted beta interval", zorder=0)
-            y_ranges.extend([lower, upper])
+    fit = clinical["logistic"] if show_logistic else None
+    if fit is not None:
+        values = _logistic_control_prediction(fit, dose_grid * fit["bed_per_eqd2"])
+        ax.plot(dose_grid, values, color="#a34819", linewidth=1.8, label="Logistic TCP fit")
+        y_ranges.append(values)
     x_pad = max(1.0, (high[0] - low[0]) * 0.12)
     extent = _plot_y_extent(y_ranges)
     low_y, high_y = np.clip(extent, 0, 100)
@@ -3840,15 +3810,26 @@ def draw_clinical_plot(
     ax.set_axisbelow(True)
     ax.grid(color="#dce4e8", linestyle=":")
     fig.suptitle(CLINICAL_TITLE, y=0.975)
-    if show_summary:
-        stats = clinical_basic_summary(clinical)
-        fig.text(0.70, 0.87, "Clinical summary", va="top",
-                 fontproperties=_plot_font(style, 11, bold=True))
-        fig.text(0.70, 0.82, "\n".join(f"{key}\n{value}" for key, value in stats),
-                 fontproperties=_plot_font(style, style["summary_font"]), va="top", linespacing=1.05)
     _apply_analysis_plot_style(fig, ax, style)
-    if style["show_legend"]:
-        _place_plot_legend(ax, (x_extent, extent), style)
+    legend = _place_plot_legend(ax, (x_extent, extent), style) if style["show_legend"] else None
+    if show_summary:
+        lines = [
+            f"N = {len(control)}",
+            f"Mean LTC = {clinical['mean'][1]:.2f}%",
+            f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
+        ]
+        if fit is not None:
+            bed50 = fit["bed50_Gy"]
+            if bed50 is None:
+                lines.append("No positive BED at 50% LTC")
+            else:
+                low_bed, high_bed = fit["bed_range_Gy"]
+                extrapolated = " (extrap.)" if not low_bed <= bed50 <= high_bed else ""
+                lines.extend([
+                    rf"$\mathrm{{BED}}_{{50}}$ = {bed50:.2f} Gy{extrapolated}",
+                    rf"$\gamma_{{50}}$ = {fit['gamma50']:.3g}",
+                ])
+        _place_plot_stats(ax, "\n".join(lines), clinical["points"], legend, style)
     y_min, y_max = ax.get_ylim()
     if (y_min < 0 or y_max > 100) and max(0, y_min) < min(100, y_max):
         ticks = MaxNLocator(nbins=7).tick_values(max(0, y_min), min(100, y_max))
@@ -4002,9 +3983,8 @@ def plot_output_defaults(kind, data=None, display=None):
             style.update(dict.fromkeys(DISPERSION_OVERLAYS, True))
         else:
             style.update(title=CLINICAL_TITLE, x_label=CLINICAL_X_LABEL, y_label=CLINICAL_Y_LABEL,
-                         show_beta=display.get("show_beta", False),
-                         show_interval=display.get("show_interval", False),
-                         show_summary=display.get("show_summary", False))
+                         show_logistic=display.get("show_logistic", False),
+                         show_summary=display.get("show_summary", False), stats_location="best")
             style.update(dict.fromkeys(CLINICAL_OVERLAYS, True))
             style["show_clinical_trend"] = display.get("show_clinical_trend", False)
     return dict(style, format=DEFAULT_PLOT_FORMAT, ppi=DEFAULT_PLOT_PPI)
@@ -4094,8 +4074,7 @@ PLOT_SPECIFIC_FIELDS = {
                    ("show_ci", "Show 95% confidence intervals"), ("stats_location", "Statistics position"),
                    *DISPERSION_OVERLAYS.items()],
     "clinical": [("show_labels", "Show prescription labels"), *CLINICAL_OVERLAYS.items(),
-                 ("show_beta", "Show fitted beta mean"),
-                 ("show_interval", "Show central 95% fitted beta interval")],
+                 ("show_logistic", "Show logistic TCP fit"), ("stats_location", "Statistics position")],
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
@@ -4245,7 +4224,7 @@ def _render_plot_output(kind, data, display, settings, filename):
         export_image(dict(data, plot_settings=settings), filename, ppi=ppi)
         return
     options = dict(display)
-    for key in ("show_lq", "show_ci", "show_beta", "show_interval", "show_labels", "show_summary"):
+    for key in ("show_lq", "show_ci", "show_logistic", "show_labels", "show_summary"):
         if key in settings:
             options[key] = settings[key]
     overlays = DISPERSION_OVERLAYS if kind == "dispersion" else CLINICAL_OVERLAYS
@@ -4887,7 +4866,7 @@ def configure_desktop_style(root):
 
 
 PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion prescription labels", "95% confidence intervals",
-                     "Fitted beta mean", "95% fitted beta interval", "Clinical prescription labels")
+                     "Logistic TCP fit", "Clinical prescription labels", "Show clinical statistics")
 
 
 def add_plot_view_options(menu):
@@ -5040,16 +5019,15 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     clinical_figure = Figure(figsize=DEFAULT_PLOT_SIZE, dpi=100)
     clinical_canvas = FigureCanvasTkAgg(clinical_figure, master=clinical_plot)
     clinical_canvas.get_tk_widget().pack(fill="both", expand=True)
-    show_beta = tk.BooleanVar(value=False)
-    show_interval = tk.BooleanVar(value=False)
+    show_logistic = tk.BooleanVar(value=True)
     clinical_labels = tk.BooleanVar(value=True)
+    clinical_stats = tk.BooleanVar(value=False)
 
     def clinical_options():
         return {
-            "show_beta": show_beta.get(),
-            "show_interval": show_interval.get(),
+            "show_logistic": show_logistic.get(),
             "show_labels": clinical_labels.get(),
-            "show_summary": False,
+            "show_summary": clinical_stats.get(),
             "show_clinical_trend": False,
         }
 
@@ -5059,18 +5037,20 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
 
     clinical_canvas.get_tk_widget().bind("<Configure>", lambda event: redraw_clinical(), add="+")
 
-    beta_controls = []
-    for label, var in [
-        ("Fitted beta mean", show_beta),
-        ("95% fitted beta interval", show_interval),
-        ("Prescription labels", clinical_labels),
-    ]:
-        control = ttk.Checkbutton(clinical_controls, text=label, variable=var, command=redraw_clinical)
-        control.pack(side="left", padx=(0, 8))
-        name = "Clinical prescription labels" if var is clinical_labels else label
-        display_options[name] = ("clinical", var, control, redraw_clinical)
-        if var is not clinical_labels:
-            beta_controls.append(control)
+    logistic_control = ttk.Checkbutton(clinical_controls, text="Logistic TCP fit",
+                                       variable=show_logistic, command=redraw_clinical)
+    logistic_control.pack(side="left", padx=(0, 8))
+    display_options["Logistic TCP fit"] = ("clinical", show_logistic, logistic_control, redraw_clinical)
+    labels_control = ttk.Checkbutton(clinical_controls, text="Prescription labels",
+                                     variable=clinical_labels, command=redraw_clinical)
+    labels_control.pack(side="left", padx=(0, 8))
+    display_options["Clinical prescription labels"] = (
+        "clinical", clinical_labels, labels_control, redraw_clinical,
+    )
+    stats_control = ttk.Checkbutton(clinical_controls, text="Show statistics",
+                                     variable=clinical_stats, command=redraw_clinical)
+    stats_control.pack(side="left", padx=(0, 8))
+    display_options["Show clinical statistics"] = ("clinical", clinical_stats, stats_control, redraw_clinical)
 
     def table(parent, fields, headings=None, name_width=260):
         frame = ttk.Frame(parent)
@@ -5576,7 +5556,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             summary = clinical_basic_summary(clinical)
             information = (
                 "Clinical summary\n" + "\n".join(f"{key}: {value}" for key, value in summary)
-                + "\n\nBeta distribution fit\n" + clinical_beta_summary(clinical)
+                + "\n\nLogistic TCP fit\n" + clinical_logistic_summary(clinical)
             )
         else:
             information = "Enter observed local control in the prescription set editor."
@@ -5584,8 +5564,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         clinical_text.delete("1.0", "end")
         clinical_text.insert("1.0", information)
         clinical_text.configure(state="disabled")
-        for control in beta_controls:
-            control.configure(state="normal" if clinical and clinical["beta"] else "disabled")
+        logistic_control.configure(state="normal" if clinical and clinical["logistic"] else "disabled")
         refresh_robustness()
         refresh_simulation()
         refresh_permutation()

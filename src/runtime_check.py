@@ -599,6 +599,7 @@ def check_plot_presentation(app, detail):
         statistics = entries[2 * index + 1]
         assert "Minimum sum of squared deviations" in statistics and "above minimum SD" in statistics
         assert f"{result['q'][minimum]:.4f} Gy" in statistics
+        assert f"{result['sse'][minimum]:.3f} Gy$^2$" in statistics
 
     app.draw_range_plot(ax, {
         "sets": curves, "method": "sse", "plot_settings": {"show_legend": False},
@@ -630,7 +631,7 @@ def check_plot_presentation(app, detail):
     for kind, data, draw, display in (
         ("dispersion", detail, app.draw_dispersion_plot, {"show_lq": True, "show_ci": True}),
         ("clinical", detail["clinical"], app.draw_clinical_plot,
-         {"show_beta": True, "show_interval": False, "show_summary": False}),
+         {"show_logistic": True, "show_summary": False}),
     ):
         defaults = app.plot_output_defaults(kind, data, dict(display, show_labels=True))
         style = app._plot_output_style(dict(defaults, bold_title=False, bold_axis_labels=True), defaults)
@@ -656,15 +657,20 @@ def check_plot_presentation(app, detail):
                 )
                 assert rf"\mathrm{{{model}}}" in lines[offset + 2]
         else:
-            # A compact export can show the full beta interval, summary, and a large legend font.
+            # A compact export can show the logistic curve, summary, and a large legend font.
             fig.set_size_inches(3, 2.5)
-            display = {"show_beta": True, "show_interval": True, "show_summary": True, "show_labels": False}
+            display = {"show_logistic": True, "show_summary": True, "show_labels": False}
             draw(fig, data, style=dict(style, legend_font=25), **display)
             fig.canvas.draw()
             ax = fig.axes[0]
+            assert len(ax.texts) == 1 and "Mean LTC" in ax.texts[0].get_text()
             bounds = ax.get_window_extent()
-            legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
+            renderer = fig.canvas.get_renderer()
+            legend = ax.get_legend().get_window_extent(renderer)
+            stats = ax.texts[0].get_window_extent(renderer)
             assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
+            assert bounds.contains(stats.x0, stats.y0) and bounds.contains(stats.x1, stats.y1)
+            assert not stats.overlaps(legend)
             assert legend.y1 < min(ax.transData.transform(data["points"])[:, 1])
             lower_with_legend = ax.get_ylim()[0]
             draw(fig, data, style=dict(style, show_legend=False), **display)
@@ -748,11 +754,11 @@ def check_dispersion_overlays(app, detail):
     for option, removed in zip(
         app.CLINICAL_OVERLAYS, ("Mean local tumor control", "Linear regression", "Prescription cluster"), strict=True
     ):
-        app.draw_clinical_plot(fig, clinical, show_beta=True, show_interval=True, **{option: False})
+        app.draw_clinical_plot(fig, clinical, show_logistic=True, **{option: False})
         ax = fig.axes[0]
         labels = [entry.get_text() for entry in ax.get_legend().get_texts()]
-        assert len(labels) == 5 and not any(entry.startswith(removed) for entry in labels)
-        assert len(ax.collections) == 2
+        assert len(labels) == 4 and not any(entry.startswith(removed) for entry in labels)
+        assert len(ax.collections) == 1
 
 
 def check_prescription_simulation(app):
@@ -829,19 +835,19 @@ def check_permutation_test(app):
         observed = fit["sample_sd"][fit["idx"]]
         detail = {"source_result": fit}
         result = app.run_permutation_test(detail)
-        def qualifies(assignment):
+        def qualifies(assignment, objective, observed):
             permuted = [(name, dose, count)
                         for (name, dose, _), count in zip(rows, assignment, strict=True)]
             refit = app.analyze(1.5, -7, 7, .25, permuted, method=objective)
             return refit["sample_sd"][refit["idx"]] <= observed + 1e-12
 
-        hits = sum(qualifies(assignment) for assignment in assignments)
+        hits = sum(qualifies(assignment, objective, observed) for assignment in assignments)
         assert result["method"] == "Exact"
         assert result["evaluated_assignments"] == result["distinct_assignments"] == 12
         assert result["qualifying_assignments"] == hits > 0
         assert result["p_value"] == hits / 12
         rng = np.random.default_rng(45)
-        hits = sum(qualifies(rng.permutation(counts)) for _ in range(18))
+        hits = sum(qualifies(rng.permutation(counts), objective, observed) for _ in range(18))
         sampled = app.run_permutation_test(detail, "Sampled", 18, seed=45)
         assert sampled["qualifying_assignments"] == hits
         assert sampled["distinct_assignments"] == 12 and sampled["evaluated_assignments"] == 18
@@ -894,7 +900,7 @@ def check_complete_report(app, folder):
                         f"yielding p = {app._prescription_p_text(simulation)}.")
     assert simulation_line in text and probability_line in text
     completed_detail = dict(detail, simulation=simulation)
-    assert "Clinical Evaluation" in text and "Beta distribution" not in text
+    assert "Clinical Evaluation" in text and "Logistic TCP fit" not in text
     assert len(document.tables) == 5 and len(document.inline_shapes) == 3
     assert [cell.text for cell in document.tables[0].rows[0].cells[:4]] == [
         "Prescription", "D (Gy)", "n", "d (Gy)"
@@ -1068,8 +1074,10 @@ def check_clinical_evaluation(app, folder):
     transformed = study["points"] * [0.001, -0.01] + [0, 1]
     indices = app._clinical_cluster(transformed[::-1])
     np.testing.assert_array_equal(np.sort(len(transformed) - 1 - indices), [1, 3, 4, 5])
-    mean, lower, upper = app._beta_control_prediction(clinical["beta"], clinical["mean"][0])
-    assert 0 < lower < mean < upper < 100
+    fit = clinical["logistic"]
+    assert fit["slope_per_Gy"] > 0
+    np.testing.assert_allclose(app._logistic_control_prediction(fit, fit["bed50_Gy"]), 50)
+    np.testing.assert_allclose(fit["bed50_Gy"] * fit["slope_per_Gy"] / 4, fit["gamma50"])
     selection = app.PrescriptionsSelection()
     selection.sync([record])
     selection.set_included(record, [0], False)
@@ -1100,24 +1108,63 @@ def check_clinical_evaluation(app, folder):
     detail_with_endpoints = app.build_analysis(result)
     clinical = detail_with_endpoints["clinical"]
     np.testing.assert_array_equal(clinical["points"][:, 1], [0, 25, 75, 100])
-    assert clinical["cluster"] is None and clinical["beta"]["adjusted_endpoints"]
+    assert clinical["cluster"] is None and clinical["logistic"] is not None
     with patch("scipy.optimize.minimize", side_effect=RuntimeError("Fit backend failed")):
         fallback = app.build_analysis(result)
     assert fallback["D_q"] == detail_with_endpoints["D_q"]
     np.testing.assert_array_equal(fallback["clinical"]["points"], clinical["points"])
     assert fallback["clinical"]["linear"] == clinical["linear"]
-    assert fallback["clinical"]["beta"] is None
-    assert "Fit backend failed" in app.clinical_beta_summary(fallback["clinical"])
+    assert fallback["clinical"]["logistic"] is None
+    assert "Fit backend failed" in app.clinical_logistic_summary(fallback["clinical"])
     fallback_plot = Figure()
-    app.draw_clinical_plot(fallback_plot, fallback["clinical"], show_interval=True)
+    app.draw_clinical_plot(fallback_plot, fallback["clinical"], show_logistic=True)
     assert len(fallback_plot.axes[0].collections[0].get_offsets()) == 4
-    mean, low, high = app._beta_control_prediction(clinical["beta"], clinical["points"][:, 0])
-    assert np.all((0 <= low) & (low <= mean) & (mean <= high) & (high <= 100))
+    beds = np.array([row["RD_BED_Gy"] for row in clinical["observations"]])
+    predicted = app._logistic_control_prediction(clinical["logistic"], beds)
+    assert np.all((0 < predicted) & (predicted < 100))
+    assert np.all(np.diff(predicted) > 0)
+    np.testing.assert_allclose(predicted.mean(), 50, atol=1e-5)
+    for bed, pct, message in (
+        ([100, 100, 100], [25, 50, 75], "distinct RD BED"),
+        ([100, 110, 120], [90, 80, 70], "increasing"),
+        ([100, 110, 120], [60, 60, 60], "increasing"),
+        ([100, 110, 120], [0, 0, 100], "Perfect separation"),
+    ):
+        fit, status = app._fit_control_logistic(np.array(bed), np.array(pct))
+        assert fit is None and message in status
+
+    published_bed = np.array([167.02, 161.78, 150.75, 166.24, 155.48, 162.77, 154.86, 165.20])
+    five_year_ltc = np.array([98.3, 98.2, 98.8, 99.6, 92.0, 99.7, 98.7, 100.0])
+    fit, status = app._fit_control_logistic(published_bed, five_year_ltc)
+    assert not status
+    np.testing.assert_allclose([fit["bed50_Gy"], fit["gamma50"]], [114.27392, 2.53618], atol=1e-4)
+    assert "extrapolated" in app.clinical_logistic_summary(
+        {"logistic": dict(fit, bed_per_eqd2=167.02 / 78)}
+    )
+    [clinical_tex] = app.export_analysis_tables(detail, folder, "tex")
+    tex = clinical_tex.read_text(encoding="utf-8")
+    assert r"Logistic TCP fit" in tex and r"$\gamma$50" in tex
+
     fig = Figure()
-    app.draw_clinical_plot(fig, clinical)
+    for show_summary, show_logistic in ((False, False), (False, True), (True, False), (True, True)):
+        app.draw_clinical_plot(fig, clinical, show_labels=False,
+                               show_summary=show_summary, show_logistic=show_logistic)
+        texts = fig.axes[0].texts
+        assert len(texts) == int(show_summary)
+        if show_summary:
+            assert "N = 4" in texts[0].get_text()
+            fit = clinical["logistic"]
+            assert (rf"$\mathrm{{BED}}_{{50}}$ = {fit['bed50_Gy']:.2f} Gy" in texts[0].get_text()) == show_logistic
+            assert (rf"$\gamma_{{50}}$ = {fit['gamma50']:.3g}" in texts[0].get_text()) == show_logistic
+
+    app.draw_clinical_plot(fig, clinical, show_logistic=True)
     assert len(fig.axes[0].patches) == 0
+    curve = next(line for line in fig.axes[0].lines if line.get_label() == "Logistic TCP fit")
+    np.testing.assert_allclose(curve.get_ydata(), app._logistic_control_prediction(
+        clinical["logistic"], curve.get_xdata() * clinical["logistic"]["bed_per_eqd2"]
+    ))
     png = folder / "clinical.png"
-    app.export_clinical_plot(detail["clinical"], png, ppi=72, show_interval=True)
+    app.export_clinical_plot(detail["clinical"], png, ppi=72, show_logistic=True)
     assert png.read_bytes().startswith(b"\x89PNG")
     cleared = [replace(p, local_control_pct=None) for p in rows]
     store.save_set("Observed", 2, cleared, set_id=set_id)
@@ -1158,7 +1205,7 @@ def check_calculation_progress(app):
         lambda: app.analyze(1.5, -50, 50, .001, rows,
                             progress=cancel_when("Evaluating candidate doses")),
         lambda: app.build_analysis({"name": "Cancelled", "result": actual},
-                                   progress=cancel_when("Fitting the beta distribution")),
+                                   progress=cancel_when("Fitting the logistic TCP curve")),
     ):
         try:
             calculate()
@@ -1907,7 +1954,7 @@ def check_gui(app, db_path, result):
                 clinical_text = next(w for w in clinical_widgets if isinstance(w, tk.Text))
                 assert "Prescriptions with recorded local control: 6" in clinical_text.get("1.0", "end")
                 assert "Mean local tumor control" in clinical_text.get("1.0", "end")
-                assert "Beta distribution fit" in clinical_text.get("1.0", "end")
+                assert "Logistic TCP fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
                     "Analysis", "Observations", "Plot"
@@ -1921,6 +1968,11 @@ def check_gui(app, db_path, result):
                 assert not clinical_text.winfo_ismapped()
                 assert menu_state("Save plot…", analysis) == "normal"
                 assert menu_state("Print plot…", analysis) == "normal"
+                stats_toggle = next(w for w in children(clinical_subtabs)
+                                    if isinstance(w, ttk.Checkbutton) and w.cget("text") == "Show statistics")
+                assert stats_toggle.instate(["!selected"])
+                stats_toggle.invoke()
+                assert stats_toggle.instate(["selected"])
                 save_path = Path(db_path).with_name("saved-clinical.jpg")
                 filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
 
@@ -1949,6 +2001,9 @@ def check_gui(app, db_path, result):
                 output = dialog("Save plot — Clinical evaluation")
                 initial_preview = preview_image(output)
                 assert not save_path.exists()
+                location = output_field(output, "Statistics position")
+                assert location.get() == "Best"
+                location.set("Upper left")
                 assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
                 assert float(output_field(output, "Width (in)").get()) == 7
                 assert float(output_field(output, "Height (in)").get()) == 5.3
@@ -1983,6 +2038,7 @@ def check_gui(app, db_path, result):
                 output = dialog("Save plot — Clinical evaluation")
                 assert output_field(output, "File format").get() == "JPG"
                 assert output_field(output, "Raster resolution (ppi)").get() == "96"
+                assert output_field(output, "Statistics position").get() == "Upper left"
                 clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
                                      and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
                 assert all(w.instate(["!selected"]) for w in clinical_overlays)
@@ -2343,7 +2399,7 @@ def run_checks(report_path, include_gui=True):
             check_calculation_progress(app)
             passed("Calculation progress, cancellation, numerical equivalence and atomic results")
             check_clinical_evaluation(app, folder)
-            passed("Observed local tumor control storage, CSV round trip, clustering, beta fit and plot")
+            passed("Observed local tumor control storage, CSV round trip, clustering, logistic TCP fit and plot")
             custom = store.save_set(
                 "Verification — custom", 1.5, [("Reference", 78, 39), ("SBRT", 38, 4)]
             )
@@ -2487,7 +2543,16 @@ def run_checks(report_path, include_gui=True):
             preferences = folder / "plot_settings.json"
             app.write_plot_settings(preferences, {"title": "Verification", "width_in": 9.0})
             assert app.read_plot_settings(preferences)["width_in"] == 9.0
-            passed("Plot preference persistence")
+            position_preferences = folder / "plot_position_settings.json"
+            app._save_plot_preferences(position_preferences, "dispersion", {"stats_location": "upper right"})
+            app._save_plot_preferences(position_preferences, "clinical", {"stats_location": "lower left"})
+            updated = app._standardize_plot_preferences(
+                position_preferences, {"show_summary": True, "stats_location": "upper left"}
+            )
+            assert updated["dispersion"]["stats_location"] == "upper right"
+            assert updated["clinical"]["stats_location"] == "lower left"
+            assert all(updated[kind]["show_summary"] for kind in app.PLOT_NAMES)
+            passed("Plot preference persistence and independent statistics positions")
             if include_gui:
                 check_gui(app, folder / "gui.sqlite3", result)
                 report["gui"] = "passed"
