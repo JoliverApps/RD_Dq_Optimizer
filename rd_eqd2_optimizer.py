@@ -170,7 +170,9 @@ PROSTATE_SET = {
         Prescription("Fuller SBRT", 38.00, 4, 99.0),
     ],
 }
-DEFAULT_Q_START, DEFAULT_Q_END, DEFAULT_Q_STEP = -50.0, 50.0, 0.001
+DEFAULT_Q_STEP = 0.001
+DEFAULT_Q_START = DEFAULT_Q_STEP
+DEFAULT_Q_END = 50.0
 DEFAULT_SETS = {PROSTATE_SET_NAME: PROSTATE_SET}
 # Self-contained, SQLite-backed one-to-many prescription storage.
 DEFAULT_DB_PATH = Path(

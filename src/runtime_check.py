@@ -2267,7 +2267,8 @@ def run_checks(report_path, include_gui=True):
                 1.5, app.DEFAULT_Q_START, app.DEFAULT_Q_END, app.DEFAULT_Q_STEP,
                 app.PROSTATE_SET["prescriptions"],
             )
-            assert result["q"][0] == -50 and result["q"][-1] == 50
+            assert result["q"][0] == app.DEFAULT_Q_STEP == 0.001
+            assert result["q"][-1] == 50
             i = result["idx"]
             # Expected calibration for the ten-prescription prostate set.
             np.testing.assert_allclose(result["q"][i], 3.4832728, atol=2e-5, rtol=0)
