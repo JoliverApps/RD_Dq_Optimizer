@@ -189,13 +189,11 @@ The agreement summary counts deviations within two retained-set sample SDs. It a
 
 ## p-value test for EQD2 clustering
 
-Both generation methods compare the sample EQD2 SD after refitting $D_q$ with the original $\alpha/\beta$ input, search interval, grid step, and optimization objective. Count the $B$ sets with fitted SD at or below the observed SD among $M$ sets, including the observed set. The lower-tail fraction is $p=B/M$.
+The Monte Carlo test compares the sample EQD2 SD after refitting $D_q$ with the original $\alpha/\beta$ input, search interval, grid step, and optimization objective. Count the $B$ sets with fitted SD at or below the observed SD among $M$ sets, including the observed set. The lower-tail fraction is $p=B/M$.
 
-**Monte Carlo.** Generate $M-1$ independent sets, each with as many prescriptions as the selected set. Sample total dose uniformly from the continuous interval between the selected total-dose extrema and fraction count independently and uniformly from the integers between the selected fraction-count extrema. By default, $M=1{,}000{,}000$ and the random seed is 0.
+Generate $M-1$ independent sets, each with as many prescriptions as the selected set. Sample total dose uniformly from the continuous interval between the selected total-dose extrema and fraction count independently and uniformly from the integers between the selected fraction-count extrema. By default, $M=1{,}000{,}000$ and the random seed is 0.
 
-**Permutation.** Hold each total dose fixed and reassign the observed fraction counts to those dose slots. In **Exact** mode, enumerate each distinct assignment, including the observed pairing. For $N$ prescriptions and multiplicities $m_j$ of the distinct fraction counts, $M=N!/\prod_j m_j!$. In **Sampled** mode, draw $M-1$ assignments with replacement and add the observed pairing. Sample count and seed default to 10,000 and 0. **Automatic** uses exact enumeration for up to 2,000,000 distinct assignments and samples above that threshold.
-
-Both rank calculations use conservative SD bounds between trial values to exclude sets that cannot reach the observed dispersion. For SSE and SD objectives, an original grid point below the threshold also certifies inclusion. The remaining sets use the original optimizer. For Monte Carlo, select **Fit all generated sets for SD export** to calculate each fitted SD and report the minimum and median in Gy.
+The rank calculation uses conservative SD bounds between trial values to exclude sets that cannot reach the observed dispersion. For SSE and SD objectives, an original grid point below the threshold also certifies inclusion. The remaining sets use the original optimizer. Select **Fit all generated sets for SD export** to calculate each fitted SD and report the minimum and median in Gy.
 
 ## LQ comparison
 
@@ -266,7 +264,6 @@ The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
 | `EQD2_FN`, `evaluate` | Prescription EQD2 values |
 | `analyze` | Objective search, statistics, and profile bounds |
 | `run_prescription_simulation` | Compare fitted sample SD with independently generated prescription sets |
-| `run_permutation_test` | Compare fitted sample SD with exact or sampled reassignments of observed fraction counts |
 | `clinical_evaluation` | EQD2 and observed local control summary |
 | `_clinical_cluster` | Enclosing rectangle selection |
 | `_fit_control_logistic`, `_logistic_control_prediction` | Fractional logistic TCP fit and fitted control |

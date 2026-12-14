@@ -221,24 +221,16 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   </ol>
   <h2 class="rule" id="simulation">7. Run the p-value test</h2>
   <ol>
-    <li>Open <strong>Results → p-value test</strong>. The <strong>Monte Carlo</strong> and
-      <strong>Permutation</strong> tabs have separate controls and results.</li>
-    <li>Open <strong>Monte Carlo</strong> to draw new total doses and integer fraction counts
+    <li>Open <strong>Results → p-value test</strong> to run the Monte Carlo test. It draws new total doses and integer fraction counts
       independently and uniformly within their observed ranges. Enter the total number of sets
       <strong>(M)</strong>, including the observed set, and a nonnegative <strong>Seed</strong>.
       The defaults are 1,000,000 total sets and seed 0. Click <strong>Run simulation</strong>.</li>
-    <li>Open <strong>Permutation</strong> to hold total doses fixed and reassign the observed
-      fraction counts. <strong>Exact</strong> enumerates every distinct assignment, including
-      the observed pairing. <strong>Sampled</strong> draws assignments with replacement using
-      its own sample count and seed, then adds the observed pairing. <strong>Automatic</strong>
-      uses exact enumeration for up to 2,000,000 distinct pairings and samples above that limit.
-      Click <strong>Run permutation test</strong>.</li>
     <li>Read the number of sets with an optimized EQD2 sample SD at or below the observed SD,
       including the observed set, and the lower-tail fraction <em>p</em> = B/M.
       The rank calculation refits cases that require it under the original optimization settings.
       Use <strong>Cancel</strong> in the progress window to stop the run.</li>
   </ol>
-  <p>For Monte Carlo, choose <strong>Fit all generated sets for SD export</strong> to obtain the minimum, median,
+  <p>Choose <strong>Fit all generated sets for SD export</strong> to obtain the minimum, median,
     and individual SDs for the generated distribution. This mode refits every generated set and
     can take considerably longer. Use <a href="#export-data">Export results</a> to save the values
     or <a href="#report">Export complete report</a> to include the summary.</p>
@@ -285,8 +277,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     EQD2 dispersion, the optimization profile, leave-one-out recalibration and RMSE, and α/β
     sensitivity. For sets with recorded local control, it adds the observation table and plot,
     the observed ranges, and the RD and LQ span comparison when defined.
-    It uses the active <a href="#simulation">p-value test tab</a> and runs that test during export
-    if a completed result is unavailable for the selected settings.</p>
+    It uses the <a href="#simulation">Monte Carlo settings</a> and runs the test during export
+    if a completed result is unavailable for those settings.</p>
   <p>Word and PDF embed figures. For LaTeX, select a parent folder. The app creates a subfolder
     with <code>CompleteResultsReport.tex</code> and its vector PDF figures.</p>
 

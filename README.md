@@ -38,8 +38,8 @@ python rd_eqd2_optimizer.py
 3. Set the search interval and objective in **Optimization settings**, then click **Run optimization**.
 4. Open **Results → EQD2 dispersion** for the plot, per-prescription values, and summary statistics. Prescriptions are expressed as $(D,n)$, with total dose $D$ in Gy and $n$ fractions. Dose per fraction is $d=D/n$.
 5. Open **Robustness** for the calibration range, leave-one-out robustness, and sensitivity to α/β. **Clinical evaluation** plots a logistic TCP fit over the observed RD EQD2 range and reports BED₅₀, EQD2₅₀, and γ₅₀ when a positive midpoint can be estimated.
-6. Open **p-value test → Monte Carlo** to draw new doses and fraction counts using your total set count and seed. Open **p-value test → Permutation** to reassign the observed fraction counts to the observed doses using **Automatic**, **Sampled**, or **Exact** mode.
-7. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the selected p-value test, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
+6. Open **p-value test** to run the Monte Carlo test. Set the total number of sets and the random seed, then click **Run simulation**.
+7. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the Monte Carlo p-value test, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
 
 ## Documentation
 
