@@ -3597,6 +3597,7 @@ def draw_clinical_plot(
     if show_summary:
         lines = [
             f"Mean LTC = {clinical['mean'][1]:.2f}%",
+            f"Mean RD EQD2 = {clinical['mean'][0]:.2f} Gy",
             f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
         ]
         if fit is not None:
@@ -3604,11 +3605,9 @@ def draw_clinical_plot(
             if bed50 is None:
                 lines.append("No positive BED at 50% LTC")
             else:
-                low_bed, high_bed = fit["bed_range_Gy"]
-                extrapolated = " (extrap.)" if not low_bed <= bed50 <= high_bed else ""
                 lines.extend([
-                    rf"$\mathrm{{BED}}_{{50}}$ = {bed50:.2f} Gy{extrapolated}",
-                    rf"$\gamma_{{50}}$ = {fit['gamma50']:.3g}",
+                    rf"Logistic $\mathrm{{BED}}_{{50}}$ = {bed50:.2f} Gy",
+                    rf"Logistic $\gamma_{{50}}$ = {fit['gamma50']:.3g}",
                 ])
         _place_plot_stats(ax, "\n".join(lines), clinical["points"], legend, style)
     y_min, y_max = ax.get_ylim()

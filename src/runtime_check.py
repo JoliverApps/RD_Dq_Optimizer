@@ -1082,11 +1082,18 @@ def check_clinical_evaluation(app, folder):
         texts = fig.axes[0].texts
         assert len(texts) == int(show_summary)
         if show_summary:
-            assert texts[0].get_text().startswith("Mean LTC = ")
-            assert "N =" not in texts[0].get_text()
-            fit = clinical["logistic"]
-            assert (rf"$\mathrm{{BED}}_{{50}}$ = {fit['bed50_Gy']:.2f} Gy" in texts[0].get_text()) == show_logistic
-            assert (rf"$\gamma_{{50}}$ = {fit['gamma50']:.3g}" in texts[0].get_text()) == show_logistic
+            expected = [
+                f"Mean LTC = {clinical['mean'][1]:.2f}%",
+                f"Mean RD EQD2 = {clinical['mean'][0]:.2f} Gy",
+                f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
+            ]
+            if show_logistic:
+                fit = clinical["logistic"]
+                expected.extend([
+                    rf"Logistic $\mathrm{{BED}}_{{50}}$ = {fit['bed50_Gy']:.2f} Gy",
+                    rf"Logistic $\gamma_{{50}}$ = {fit['gamma50']:.3g}",
+                ])
+            assert texts[0].get_text().splitlines() == expected
 
     app.draw_clinical_plot(fig, clinical, show_logistic=True)
     assert len(fig.axes[0].patches) == 0
