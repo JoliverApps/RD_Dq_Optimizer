@@ -225,7 +225,7 @@ The app then checks whether a more compact subgroup is separated by a gap within
 
 If the initial search finds no separated subgroup and both axes vary, the app also considers consecutive subgroups whose spans are at most half the full range on both axes. It uses the same ranking and strict-majority requirement.
 
-### Logistic tumor control probability
+### Logistic regression
 
 Let $X_i$ be RD BED at the calibrated descriptors and $y_i$ the observed local control
 as a proportion. The fitted probability $P(X)$ follows a logistic dose–response curve.
@@ -246,8 +246,8 @@ when it falls outside the observed interval.
 · [Logistic dose–response parameterization](https://pmc.ncbi.nlm.nih.gov/articles/PMC9339232/)
 
 For a fixed RD descriptor pair, BED is proportional to EQD2. The app uses this
-conversion to report $\mathrm{EQD2}_{50}$ and to plot the fitted curve over the
-observed EQD2 range.
+conversion to report $\mathrm{EQD2}_{50}$ and to plot the fitted curve across the full
+displayed EQD2 range.
 
 ## Implementation reference
 
@@ -266,7 +266,7 @@ The equations are implemented in [rd_eqd2_optimizer.py](rd_eqd2_optimizer.py).
 | `run_prescription_simulation` | Compare fitted sample SD with independently generated prescription sets |
 | `clinical_evaluation` | EQD2 and observed local control summary |
 | `_clinical_cluster` | Enclosing rectangle selection |
-| `_fit_control_logistic`, `_logistic_control_prediction` | Fractional logistic TCP fit and fitted control |
+| `_fit_control_logistic`, `_logistic_control_prediction` | Fractional logistic regression fit and fitted control |
 
 ### Prescription data in Python
 

@@ -184,16 +184,16 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       the fitted linear trend and R².</li>
     <li>Open <strong>Plot</strong> within <strong>Clinical evaluation</strong>. Each included row with
       an outcome contributes a point at its fitted RD EQD2 and observed local control. Select
-      <strong>Show statistics</strong> for the observation count, mean LTC, and RD EQD2 span.
-      With <strong>Logistic TCP fit</strong> also selected, the box includes BED<sub>50</sub>
+      <strong>Show statistics</strong> for mean LTC and the RD EQD2 span.
+      With <strong>Logistic regression fit</strong> also selected, the box includes BED<sub>50</sub>
       and γ<sub>50</sub> when estimable. All included prescriptions contribute to D<sub>q</sub>
       through dose and fraction count.</li>
   </ol>
   <p>The analysis compares the RD and LQ EQD2 spans for the same rows with outcomes. When a compact
     majority subgroup meets the cluster rule, a shaded rectangle encloses it and the analysis reports
     its spans separately.</p>
-  <p><strong>Logistic TCP fit</strong> shows the fitted control probability over the observed
-    RD EQD2 range. The fit uses RD BED and gives each prescription equal weight, including
+  <p><strong>Logistic regression fit</strong> shows the fitted control probability across the full
+    displayed RD EQD2 range. The fit uses RD BED and gives each prescription equal weight, including
     observations at 0% or 100%. Open <strong>Analysis</strong> for BED<sub>50</sub>,
     EQD2<sub>50</sub>, and the slope parameter γ<sub>50</sub>. A midpoint outside the observed
     dose range is marked as extrapolated. For a time-specific fit, enter outcomes assessed at the
@@ -249,7 +249,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Use <strong>Plot-specific</strong> for figure overlays. The profile controls objective
       curves, minima, and bounds. Dispersion controls RD and LQ trends, means, reference line,
       RD SD band, and trend equations. Clinical controls the observed mean, linear fit, cluster,
-      and logistic TCP fit. The dispersion and clinical plots each have their own
+      and logistic regression fit. The dispersion and clinical plots each have their own
       <strong>Statistics position</strong> under <strong>Plot-specific</strong>.</li>
     <li>Click <strong>Save plot…</strong> to choose the output file, or <strong>Print plot…</strong>
       to open the system print dialog. Linux printing uses GTK 3 and Cairo.</li>
@@ -263,7 +263,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <ul>
     <li><strong>File → Export results…</strong> exports tables for the current or all optimized sets
       in CSV, Excel, TSV, JSON, or LaTeX. Include the optimization grid and calculated robustness
-      results as needed. The clinical tables include the logistic TCP fit summary when outcomes are
+      results as needed. The clinical tables include the logistic regression fit summary when outcomes are
       present. Completed p-value test summaries and any generated SDs are included for their sets.</li>
     <li><strong>Prescriptions → Export prescription set…</strong> exports the checked rows of the
       viewed set in CSV, Excel, or JSON with the current α/β and recorded outcomes.

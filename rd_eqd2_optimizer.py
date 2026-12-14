@@ -1853,25 +1853,25 @@ def _clinical_cluster(points, progress=None):
 
 
 def _fit_control_logistic(bed, control, progress=None):
-    """Fit an increasing TCP curve by equal-weight fractional logistic regression."""
+    """Fit an increasing curve by equal-weight fractional logistic regression."""
     from scipy.optimize import minimize
     from scipy.special import expit, logit
 
-    _report_progress(progress, 0, "Fitting the logistic TCP curve")
+    _report_progress(progress, 0, "Fitting the logistic regression curve")
     if len(bed) < 2 or math.isclose(float(bed.min()), float(bed.max()), rel_tol=1e-12):
-        return None, "The logistic TCP fit requires observations at distinct RD BED values."
+        return None, "The logistic regression fit requires observations at distinct RD BED values."
 
     y = control / 100
     center = float(bed.mean())
     scale = float(np.max(np.abs(bed - center)))
     x = (bed - center) / scale
     if np.ptp(y) == 0 or x @ (y - y.mean()) <= 0:
-        return None, "The observed outcomes do not support an increasing logistic TCP curve."
+        return None, "The observed outcomes do not support an increasing logistic regression curve."
     if bed[y < 1].max() <= bed[y > 0].min():
-        return None, "Perfect separation of the outcomes prevents a finite logistic TCP fit."
+        return None, "Perfect separation of the outcomes prevents a finite logistic regression fit."
 
     def objective(params):
-        _report_progress(progress, 0, "Fitting the logistic TCP curve")
+        _report_progress(progress, 0, "Fitting the logistic regression curve")
         log_odds = params[0] + params[1] * x
         loss = y * np.logaddexp(0, -log_odds) + (1 - y) * np.logaddexp(0, log_odds)
         residual = (1 - y) * expit(log_odds) - y * expit(-log_odds)
@@ -1884,7 +1884,7 @@ def _fit_control_logistic(bed, control, progress=None):
     score_norm = float(np.linalg.norm(fit.jac, ord=np.inf))
     if (not math.isfinite(fit.fun) or not math.isfinite(slope) or slope <= 0
             or not math.isfinite(score_norm) or score_norm > 1e-8):
-        return None, "The outcomes do not support a stable logistic TCP fit."
+        return None, "The outcomes do not support a stable logistic regression fit."
 
     bed50 = center - intercept / slope
     if not math.isfinite(bed50) or bed50 <= 0:
@@ -1972,7 +1972,7 @@ def clinical_evaluation(analysis, progress=None):
     try:
         logistic, logistic_status = _fit_control_logistic(bed, control, _progress_span(progress, .60, .98))
     except (ArithmeticError, ImportError, RuntimeError, ValueError) as exc:
-        logistic, logistic_status = None, f"The logistic TCP curve could not be fitted. {exc}"
+        logistic, logistic_status = None, f"The logistic regression curve could not be fitted. {exc}"
     if logistic is not None:
         logistic["bed_per_eqd2"] = float(bed[0] / eqd2[0])
     _report_progress(progress, 1, "Clinical evaluation complete")
@@ -2522,7 +2522,7 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
     clinical = a.get("clinical")
     if clinical:
         rows = clinical_basic_summary(clinical)
-        rows.append(("Logistic TCP fit", clinical_logistic_summary(clinical)))
+        rows.append(("Logistic regression fit", clinical_logistic_summary(clinical)))
         tables["clinical_evaluation"] = [{"metric": key, "value": value} for key, value in rows]
         tables["clinical_observations"] = _clinical_observation_rows(clinical)
     if a["robustness"]:
@@ -3527,7 +3527,7 @@ def draw_clinical_plot(
     fig, clinical, show_labels=True, show_summary=True, style=None, *,
     show_logistic=False, show_mean=True, show_clinical_trend=True, show_cluster=True
 ):
-    """Plot observations, descriptive statistics, and the optional logistic TCP curve."""
+    """Plot observations, descriptive statistics, and the optional logistic regression curve."""
     from matplotlib.patches import Rectangle
     from matplotlib.ticker import FixedLocator, MaxNLocator, PercentFormatter
 
@@ -3569,16 +3569,19 @@ def draw_clinical_plot(
                  if trend["r_squared"] is not None else "Linear regression")
         ax.plot(dose_grid, values, color="#44566c", linestyle="--", label=label)
         y_ranges.append(values)
+    x_pad = max(1.0, (high[0] - low[0]) * 0.12)
+    x_limits = (low[0] - x_pad, high[0] + x_pad)
     fit = clinical["logistic"] if show_logistic else None
     if fit is not None:
-        values = _logistic_control_prediction(fit, dose_grid * fit["bed_per_eqd2"])
-        ax.plot(dose_grid, values, color="#a34819", linewidth=1.8, label="Logistic TCP fit")
+        fit_grid = np.linspace(*x_limits, 160)
+        values = _logistic_control_prediction(fit, fit_grid * fit["bed_per_eqd2"])
+        (fit_line,) = ax.plot(fit_grid, values, color="#a34819", linewidth=1.8,
+                              label="Logistic regression fit")
         y_ranges.append(values)
-    x_pad = max(1.0, (high[0] - low[0]) * 0.12)
     extent = _plot_y_extent(y_ranges)
     low_y, high_y = np.clip(extent, 0, 100)
     y_pad = max(2.5, (high_y - low_y) * 0.12)
-    ax.set(xlim=(low[0] - x_pad, high[0] + x_pad),
+    ax.set(xlim=x_limits,
            ylim=(max(0, low_y - y_pad), min(100, high_y + y_pad)),
            xlabel=CLINICAL_X_LABEL, ylabel=CLINICAL_Y_LABEL)
     ax.xaxis.set_major_locator(MaxNLocator(nbins=7))
@@ -3588,9 +3591,11 @@ def draw_clinical_plot(
     fig.suptitle(CLINICAL_TITLE, y=0.975)
     _apply_analysis_plot_style(fig, ax, style)
     legend = _place_plot_legend(ax, (x_extent, extent), style) if style["show_legend"] else None
+    if fit is not None and ax.get_xlim() != x_limits:
+        fit_grid = np.linspace(*ax.get_xlim(), 160)
+        fit_line.set_data(fit_grid, _logistic_control_prediction(fit, fit_grid * fit["bed_per_eqd2"]))
     if show_summary:
         lines = [
-            f"N = {len(control)}",
             f"Mean LTC = {clinical['mean'][1]:.2f}%",
             f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
         ]
@@ -3850,7 +3855,7 @@ PLOT_SPECIFIC_FIELDS = {
                    ("show_ci", "Show 95% confidence intervals"), ("stats_location", "Statistics position"),
                    *DISPERSION_OVERLAYS.items()],
     "clinical": [("show_labels", "Show prescription labels"), *CLINICAL_OVERLAYS.items(),
-                 ("show_logistic", "Show logistic TCP fit"), ("stats_location", "Statistics position")],
+                 ("show_logistic", "Show logistic regression fit"), ("stats_location", "Statistics position")],
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
@@ -4642,7 +4647,7 @@ def configure_desktop_style(root):
 
 
 PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion prescription labels", "95% confidence intervals",
-                     "Logistic TCP fit", "Clinical prescription labels", "Show clinical statistics")
+                     "Logistic regression fit", "Clinical prescription labels", "Show clinical statistics")
 
 
 def add_plot_view_options(menu):
@@ -4813,10 +4818,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
 
     clinical_canvas.get_tk_widget().bind("<Configure>", lambda event: redraw_clinical(), add="+")
 
-    logistic_control = ttk.Checkbutton(clinical_controls, text="Logistic TCP fit",
+    logistic_control = ttk.Checkbutton(clinical_controls, text="Logistic regression fit",
                                        variable=show_logistic, command=redraw_clinical)
     logistic_control.pack(side="left", padx=(0, 8))
-    display_options["Logistic TCP fit"] = ("clinical", show_logistic, logistic_control, redraw_clinical)
+    display_options["Logistic regression fit"] = ("clinical", show_logistic, logistic_control, redraw_clinical)
     labels_control = ttk.Checkbutton(clinical_controls, text="Prescription labels",
                                      variable=clinical_labels, command=redraw_clinical)
     labels_control.pack(side="left", padx=(0, 8))
@@ -5245,7 +5250,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             summary = clinical_basic_summary(clinical)
             information = (
                 "Clinical summary\n" + "\n".join(f"{key}: {value}" for key, value in summary)
-                + "\n\nLogistic TCP fit\n" + clinical_logistic_summary(clinical)
+                + "\n\nLogistic regression fit\n" + clinical_logistic_summary(clinical)
             )
         else:
             information = "Enter observed local control in the prescription set editor."

@@ -693,6 +693,8 @@ def check_plot_presentation(app, detail):
                 )
             if kind == "clinical":
                 assert all(0 <= tick <= 100 for tick in ax.get_yticks() if ax.get_ylim()[0] <= tick <= ax.get_ylim()[1])
+                curve = next(line for line in ax.lines if line.get_label() == "Logistic regression fit")
+                assert tuple(curve.get_xdata()[[0, -1]]) == ax.get_xlim()
         if kind == "dispersion":
             draw(fig, data, style=dict(style, legend_location="lower center", stats_location="upper left",
                                        line_style="-.", line_width=1.25, grid_style="--",
@@ -844,7 +846,7 @@ def check_complete_report(app, folder):
                         f"yielding p = {app._prescription_p_text(simulation)}.")
     assert simulation_line in text and probability_line in text
     completed_detail = dict(detail, simulation=simulation)
-    assert "Clinical Evaluation" in text and "Logistic TCP fit" not in text
+    assert "Clinical Evaluation" in text and "Logistic regression fit" not in text
     assert len(document.tables) == 5 and len(document.inline_shapes) == 3
     assert [cell.text for cell in document.tables[0].rows[0].cells[:4]] == [
         "Prescription", "D (Gy)", "n", "d (Gy)"
@@ -1071,7 +1073,7 @@ def check_clinical_evaluation(app, folder):
     )
     [clinical_tex] = app.export_analysis_tables(detail, folder, "tex")
     tex = clinical_tex.read_text(encoding="utf-8")
-    assert r"Logistic TCP fit" in tex and r"$\gamma$50" in tex
+    assert r"Logistic regression fit" in tex and r"$\gamma$50" in tex
 
     fig = Figure()
     for show_summary, show_logistic in ((False, False), (False, True), (True, False), (True, True)):
@@ -1080,14 +1082,17 @@ def check_clinical_evaluation(app, folder):
         texts = fig.axes[0].texts
         assert len(texts) == int(show_summary)
         if show_summary:
-            assert "N = 4" in texts[0].get_text()
+            assert texts[0].get_text().startswith("Mean LTC = ")
+            assert "N =" not in texts[0].get_text()
             fit = clinical["logistic"]
             assert (rf"$\mathrm{{BED}}_{{50}}$ = {fit['bed50_Gy']:.2f} Gy" in texts[0].get_text()) == show_logistic
             assert (rf"$\gamma_{{50}}$ = {fit['gamma50']:.3g}" in texts[0].get_text()) == show_logistic
 
     app.draw_clinical_plot(fig, clinical, show_logistic=True)
     assert len(fig.axes[0].patches) == 0
-    curve = next(line for line in fig.axes[0].lines if line.get_label() == "Logistic TCP fit")
+    curve = next(line for line in fig.axes[0].lines if line.get_label() == "Logistic regression fit")
+    np.testing.assert_allclose(curve.get_xdata()[[0, -1]], fig.axes[0].get_xlim())
+    assert curve.get_xdata()[0] < clinical["minimum"][0] < clinical["maximum"][0] < curve.get_xdata()[-1]
     np.testing.assert_allclose(curve.get_ydata(), app._logistic_control_prediction(
         clinical["logistic"], curve.get_xdata() * clinical["logistic"]["bed_per_eqd2"]
     ))
@@ -1133,7 +1138,7 @@ def check_calculation_progress(app):
         lambda: app.analyze(1.5, -50, 50, .001, rows,
                             progress=cancel_when("Evaluating candidate doses")),
         lambda: app.build_analysis({"name": "Cancelled", "result": actual},
-                                   progress=cancel_when("Fitting the logistic TCP curve")),
+                                   progress=cancel_when("Fitting the logistic regression curve")),
     ):
         try:
             calculate()
@@ -1839,7 +1844,7 @@ def check_gui(app, db_path, result):
                 clinical_text = next(w for w in clinical_widgets if isinstance(w, tk.Text))
                 assert "Prescriptions with recorded local control: 6" in clinical_text.get("1.0", "end")
                 assert "Mean local tumor control" in clinical_text.get("1.0", "end")
-                assert "Logistic TCP fit" in clinical_text.get("1.0", "end")
+                assert "Logistic regression fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
                     "Analysis", "Observations", "Plot"
@@ -2284,7 +2289,7 @@ def run_checks(report_path, include_gui=True):
             check_calculation_progress(app)
             passed("Calculation progress, cancellation, numerical equivalence and atomic results")
             check_clinical_evaluation(app, folder)
-            passed("Observed local tumor control storage, CSV round trip, clustering, logistic TCP fit and plot")
+            passed("Observed local tumor control storage, CSV round trip, clustering, logistic regression fit and plot")
             custom = store.save_set(
                 "Verification — custom", 1.5, [("Reference", 78, 39), ("SBRT", 38, 4)]
             )
