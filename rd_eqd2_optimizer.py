@@ -32,6 +32,9 @@ _SERIES_THRESHOLD = 1e-2
 _DIRECT_Q_FRACTION = 0.25
 DEFAULT_SIMULATION_SETS = 1_000_000
 DEFAULT_SIMULATION_SEED = 0
+SIMULATION_BOUND_KEYS = (
+    "min_total_dose_Gy", "max_total_dose_Gy", "min_fraction_count", "max_fraction_count",
+)
 MONTE_CARLO_TEST = "Monte Carlo"
 RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness", "p-value test")
 
@@ -487,16 +490,19 @@ def reference_schedule(record):
 
 
 class PrescriptionsSelection:
-    """Session selections and alpha/beta drafts, kept separately for each saved set."""
+    """Session selections and settings, kept separately for each saved set."""
 
     def __init__(self):
         self.included = {}
         self.alpha_beta_text = {}
+        self.simulation_bound_overrides = {}
         self._saved_alpha_beta = {}
 
     def sync(self, records):
         keys = {str(record["id"]) for record in records}
-        for mapping in (self.included, self.alpha_beta_text, self._saved_alpha_beta):
+        for mapping in (
+            self.included, self.alpha_beta_text, self.simulation_bound_overrides, self._saved_alpha_beta,
+        ):
             for key in set(mapping) - keys:
                 del mapping[key]
         for record in records:
@@ -2158,16 +2164,40 @@ def analysis_summary(a):
     return rows
 
 
-def _random_prescription_generator(schedules, seed):
-    """Draw continuous total doses and integer counts within the observed bounds."""
-    min_total, max_total = (fn(p.total_gy for p in schedules) for fn in (min, max))
-    min_count, max_count = (fn(p.fractions for p in schedules) for fn in (min, max))
-    bounds = {
-        "min_total_dose_Gy": min_total,
-        "max_total_dose_Gy": max_total,
-        "min_fraction_count": min_count,
-        "max_fraction_count": max_count,
+def _prescription_set_bounds(schedules):
+    """Return the observed total-dose and fraction-count ranges."""
+    return {
+        "min_total_dose_Gy": min(p.total_gy for p in schedules),
+        "max_total_dose_Gy": max(p.total_gy for p in schedules),
+        "min_fraction_count": min(p.fractions for p in schedules),
+        "max_fraction_count": max(p.fractions for p in schedules),
     }
+
+
+def _validated_simulation_bounds(bounds):
+    try:
+        min_total, max_total = (float(bounds[key]) for key in SIMULATION_BOUND_KEYS[:2])
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Enter numeric minimum and maximum total doses in Gy.") from exc
+    if not all(math.isfinite(dose) and dose > 0 for dose in (min_total, max_total)):
+        raise ValueError("Both total-dose bounds must be finite and greater than zero.")
+    if min_total > max_total:
+        raise ValueError("Minimum total dose must be at or below maximum total dose.")
+
+    try:
+        min_count, max_count = (int(str(bounds[key])) for key in SIMULATION_BOUND_KEYS[2:])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ValueError("Enter whole numbers for the minimum and maximum fraction counts.") from exc
+    if not 1 <= min_count <= max_count <= np.iinfo(np.int64).max:
+        raise ValueError("Fraction counts must be positive and the minimum must not exceed the maximum.")
+
+    return dict(zip(SIMULATION_BOUND_KEYS, (min_total, max_total, min_count, max_count), strict=True))
+
+
+def _random_prescription_generator(schedules, seed, bounds=None):
+    """Draw continuous total doses and inclusive integer counts within the sampling bounds."""
+    bounds = _validated_simulation_bounds(_prescription_set_bounds(schedules) if bounds is None else bounds)
+    min_total, max_total, min_count, max_count = (bounds[key] for key in SIMULATION_BOUND_KEYS)
     rng = np.random.default_rng(seed)
     size = len(schedules)
 
@@ -2284,8 +2314,10 @@ def _simulation_screen(ab, grid, threshold, method):
     return classify
 
 
-def run_prescription_simulation(analysis, samples=DEFAULT_SIMULATION_SETS, *,
-                                seed=DEFAULT_SIMULATION_SEED, full_distribution=False, progress=None):
+def run_prescription_simulation(
+    analysis, samples=DEFAULT_SIMULATION_SETS, *,
+    seed=DEFAULT_SIMULATION_SEED, bounds=None, full_distribution=False, progress=None,
+):
     """Rank the observed sample SD among M sets, including the observed set."""
     if (isinstance(samples, (bool, np.bool_)) or not isinstance(samples, (int, np.integer))
             or samples < 2):
@@ -2304,7 +2336,7 @@ def run_prescription_simulation(analysis, samples=DEFAULT_SIMULATION_SETS, *,
     )
     method = fitted["method"]
     size = len(fitted["schedules"])
-    generate, bounds = _random_prescription_generator(fitted["schedules"], seed)
+    generate, bounds = _random_prescription_generator(fitted["schedules"], seed, bounds)
     threshold = (size - 1) * (observed + tolerance)**2
     screen = None if full_distribution else _simulation_screen(
         ab, grid_values(start, stop, step), threshold, method
@@ -3115,23 +3147,25 @@ def _write_report_pdf(path, blocks):
 
 def export_complete_report(
     analysis, destination, format_name, alpha_beta_values=None, progress=None, *,
-    samples=None, seed=None, full_distribution=None,
+    samples=None, seed=None, bounds=None, full_distribution=None,
 ):
     """Export one set with robustness, the Monte Carlo test, and figures."""
     import shutil
     import tempfile
     from itertools import count
 
+    bounds = _validated_simulation_bounds(bounds) if bounds is not None else None
     detail = dict(analysis)
     run_robustness(detail, alpha_beta_values, _progress_span(progress, 0, .30))
     test_progress = _progress_span(progress, .30, .64)
     saved = detail.get("simulation")
     if (not saved or (samples is not None and saved["total_sets"] != samples)
             or (seed is not None and saved["seed"] != seed)
+            or (bounds is not None and any(saved.get(key) != value for key, value in bounds.items()))
             or (full_distribution and saved["simulated_SDs_Gy"] is None)):
         detail["simulation"] = run_prescription_simulation(
             detail, DEFAULT_SIMULATION_SETS if samples is None else samples,
-            seed=DEFAULT_SIMULATION_SEED if seed is None else seed,
+            seed=DEFAULT_SIMULATION_SEED if seed is None else seed, bounds=bounds,
             full_distribution=bool(full_distribution), progress=test_progress,
         )
     destination = Path(destination)
@@ -4745,7 +4779,9 @@ def sync_plot_view_options(menu, alternatives, active):
                             state="normal" if kind == active and not widget.instate(["disabled"]) else "disabled")
 
 
-def open_analysis_window(parent, result, *, container=None, tabs=None, settings_path=None):
+def open_analysis_window(
+    parent, result, *, container=None, tabs=None, settings_path=None, simulation_bounds_for=None,
+):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
@@ -5071,22 +5107,28 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     ttk.Label(simulation_page, textvariable=simulation_note, justify="left",
               wraplength=650).pack(anchor="w")
 
-    def sampling_options():
+    def sampling_options(dataset):
         return {"samples": int(simulation_samples.get()), "seed": int(simulation_seed.get()),
+                "bounds": simulation_bounds_for(dataset) if simulation_bounds_for is not None else None,
                 "full_distribution": simulation_full.get()}
 
     def refresh_simulation():
         result = current()["simulation"]
         if result is None:
-            simulation_note.set("Monte Carlo draws total doses and fraction counts independently within the observed "
-                                "bounds. M includes the observed set.")
+            simulation_note.set(
+                "Monte Carlo draws total doses and fraction counts independently. M includes the observed set."
+                + (" Sampling bounds are editable in Optimization settings."
+                   if simulation_bounds_for is not None else "")
+            )
             return
         lines = [
-            f"Monte Carlo result   p = B/M = {_prescription_p_text(result)}",
+            f"Last Monte Carlo result   p = B/M = {_prescription_p_text(result)}",
             f"Sets at or below observed (B)   {result['qualifying_sets']:,} of {result['total_sets']:,}",
             f"Generated sets at or below observed   "
             f"{result['qualifying_generated_sets']:,} of {result['generated_sets']:,}",
             f"Prescriptions per set   {result['prescriptions_per_set']}",
+            f"Total dose bounds   {result['min_total_dose_Gy']:g} to {result['max_total_dose_Gy']:g} Gy",
+            f"Fraction count bounds   {result['min_fraction_count']} to {result['max_fraction_count']}",
             f"Observed sample SD   {result['observed_SD_Gy']:.4g} Gy",
         ]
         if result["minimum_simulated_SD_Gy"] is not None:
@@ -5099,7 +5141,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     def calculate_simulation():
         detail = current()
         try:
-            options = sampling_options()
+            options = sampling_options(datasets[selector.current()])
             detail["simulation"] = run_with_progress(
                 window, MONTE_CARLO_TEST,
                 lambda report: run_prescription_simulation(detail, progress=report, **options),
@@ -5165,6 +5207,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     )
 
     def export_report_dialog():
+        dataset = datasets[selector.current()]
         detail = current()
         dialog = tk.Toplevel(window)
         dialog.title("Complete report")
@@ -5189,7 +5232,7 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
             try:
                 values = sensitivity_values()
                 choice = fmt.get()
-                test_options = sampling_options()
+                test_options = sampling_options(dataset)
                 if choice == "LaTeX":
                     destination = filedialog.askdirectory(parent=dialog, title="Choose a folder for the LaTeX report")
                 else:
@@ -5506,8 +5549,33 @@ def launch_gui(db_path=None):
     tolerance_entry = ttk.Entry(controls, textvariable=var_bound_pct)
     _validate_numeric_entry(tolerance_entry)
     tolerance_entry.grid(row=9, column=0, sticky="ew")
+    sampling_panel = ttk.LabelFrame(controls, text="Monte Carlo sampling bounds", padding=6)
+    sampling_panel.grid(row=10, column=0, sticky="ew", pady=(10, 0))
+    sampling_set_name = tk.StringVar()
+    ttk.Label(sampling_panel, textvariable=sampling_set_name, wraplength=205).grid(
+        row=0, column=0, columnspan=3, sticky="w", pady=(0, 4),
+    )
+    for column, label in enumerate(("Minimum", "Maximum"), start=1):
+        ttk.Label(sampling_panel, text=label).grid(row=1, column=column, sticky="w")
+        sampling_panel.columnconfigure(column, weight=1)
+    sampling_fields = {key: tk.StringVar() for key in SIMULATION_BOUND_KEYS}
+    sampling_entries = []
+    for row, label, keys in (
+        (2, "Total dose (Gy)", SIMULATION_BOUND_KEYS[:2]),
+        (3, "Fractions (n)", SIMULATION_BOUND_KEYS[2:]),
+    ):
+        ttk.Label(sampling_panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6))
+        for column, key in enumerate(keys, start=1):
+            entry = ttk.Entry(sampling_panel, textvariable=sampling_fields[key], width=8)
+            _validate_numeric_entry(entry, integer=row == 3)
+            entry.grid(row=row, column=column, sticky="ew", padx=(0, 3), pady=2)
+            sampling_entries.append(entry)
+    sampling_reset = ttk.Button(sampling_panel, text="Set to prescription set bounds",
+                                command=lambda: reset_simulation_bounds())
+    sampling_reset.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
     controls.columnconfigure(0, weight=1)
     _bind_vertical_scroll(settings_canvas, settings_canvas)
+    _bind_vertical_scroll(controls, settings_canvas)
 
     setbox = ttk.LabelFrame(sidebar, text="Prescription sets", padding=10)
     sidebar.add(setbox, weight=1)
@@ -5731,6 +5799,39 @@ def launch_gui(db_path=None):
     def method_changed(_event=None):
         invalidate_result()
 
+    refreshing_sampling_fields = False
+
+    def effective_sampling_bounds(key, schedules):
+        return _prescription_set_bounds(schedules) | selections.simulation_bound_overrides.get(key, {})
+
+    def analysis_sampling_bounds(dataset):
+        return effective_sampling_bounds(str(dataset["id"]), dataset["result"]["schedules"])
+
+    def refresh_simulation_bounds():
+        nonlocal refreshing_sampling_fields
+        key = focused.get()
+        record = dataset_cache.get(key)
+        schedules = selections.selected_rows(record) if record is not None else []
+        bounds = effective_sampling_bounds(key, schedules) if schedules else {}
+        sampling_set_name.set(record["name"] if record is not None else "Select a prescription set.")
+        refreshing_sampling_fields = True
+        try:
+            for field, variable in sampling_fields.items():
+                variable.set(str(bounds.get(field, "")))
+        finally:
+            refreshing_sampling_fields = False
+        for widget in (*sampling_entries, sampling_reset):
+            widget.configure(state="normal" if schedules else "disabled")
+
+    def sampling_field_changed(field):
+        key = focused.get()
+        if not refreshing_sampling_fields and key in dataset_cache:
+            selections.simulation_bound_overrides.setdefault(key, {})[field] = sampling_fields[field].get()
+
+    def reset_simulation_bounds():
+        selections.simulation_bound_overrides.pop(focused.get(), None)
+        refresh_simulation_bounds()
+
     def refresh_set_label(key):
         full = dataset_cache[key]
         count = len(selections.selected_rows(full))
@@ -5777,6 +5878,8 @@ def launch_gui(db_path=None):
             f"{sum(p.local_control_pct is not None for p in full['prescriptions'])} observed outcomes"
         )
         refresh_set_label(key)
+        if key == focused.get():
+            refresh_simulation_bounds()
 
     def view_set(set_id):
         key = str(set_id)
@@ -6365,7 +6468,8 @@ def launch_gui(db_path=None):
             result_holder["result"] = res
             clear_analysis_tabs()
             result_holder["embedded_analysis"] = open_analysis_window(
-                root, res, container=analysis_controls, tabs=result_tabs, settings_path=plot_settings_path
+                root, res, container=analysis_controls, tabs=result_tabs, settings_path=plot_settings_path,
+                simulation_bounds_for=analysis_sampling_bounds,
             )
             result_tabs.select(plotbox)
             for item in results_table.get_children():
@@ -6432,7 +6536,10 @@ def launch_gui(db_path=None):
             existing.lift()
             existing.focus_set()
             return
-        result_holder["analysis_window"] = open_analysis_window(root, result_holder["result"], settings_path=plot_settings_path)
+        result_holder["analysis_window"] = open_analysis_window(
+            root, result_holder["result"], settings_path=plot_settings_path,
+            simulation_bounds_for=analysis_sampling_bounds,
+        )
 
     analysis_button = ttk.Button(result_toolbar, text="Analysis…", command=open_analysis)
     analysis_button.pack(side="right", padx=(8, 0))
@@ -6548,6 +6655,9 @@ def launch_gui(db_path=None):
     methods.bind("<<ComboboxSelected>>", method_changed)
     for var in (var_start, var_end, var_step, var_bound_pct):
         var.trace_add("write", invalidate_result)
+    focused.trace_add("write", lambda *_args: refresh_simulation_bounds())
+    for field, variable in sampling_fields.items():
+        variable.trace_add("write", lambda *_args, field=field: sampling_field_changed(field))
     refresh_sets()
     root.mainloop()
 
