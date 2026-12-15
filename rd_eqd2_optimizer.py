@@ -708,10 +708,11 @@ PLOT_LINE_STYLES = ("-", "--", ":", "-.")
 PLOT_LINE_STYLE_LABELS = {
     "Default": "Plot default", "-": "Solid", "--": "Dashed", ":": "Dotted", "-.": "Dash-dot",
 }
-PLOT_POSITIONS = (
-    "best", "upper center", "lower center", "center left", "center right",
-    "upper left", "upper right", "lower left", "lower right",
-)
+PLOT_POSITIONS = {
+    "upper left": "Top left", "upper center": "Top center", "upper right": "Top right",
+    "center left": "Center left", "center": "Center", "center right": "Center right",
+    "lower left": "Bottom left", "lower center": "Bottom center", "lower right": "Bottom right",
+}
 
 # These are presentation settings only: no influence on RD or optimization.
 # Blank titles and labels mean automatic RD-specific text for the chosen method.
@@ -746,6 +747,7 @@ DEFAULT_PLOT_SETTINGS = {
     "grid_style": ":",
     "line_style": "-",
     "legend_location": "lower right",
+    "stats_location": "upper left",
     "curve_color": "#1f77b4",
     "bounds_color": "",
     "y_min": "",
@@ -817,8 +819,16 @@ def normalized_plot_settings(values=None):
         raise ValueError("Invalid grid line style.")
     if cfg["line_style"] not in ("Default", *PLOT_LINE_STYLES):
         raise ValueError("Invalid data line style.")
-    if cfg["legend_location"] not in PLOT_POSITIONS:
-        raise ValueError("Invalid legend location.")
+    for key, label in (("legend_location", "legend"), ("stats_location", "statistics")):
+        position = str(cfg[key]).strip().lower()
+        # Accept both the current display names and saved Matplotlib positions.
+        if position == "best":
+            position = DEFAULT_PLOT_SETTINGS[key]
+        position = next((name for name, title in PLOT_POSITIONS.items()
+                         if title.lower() == position), position)
+        if position not in PLOT_POSITIONS:
+            raise ValueError(f"Invalid {label} location.")
+        cfg[key] = position
     for key in ("curve_color", "bounds_color"):
         cfg[key] = str(cfg[key]).strip()
         if cfg[key]:
@@ -1299,7 +1309,9 @@ def export_image(result, filename, ppi=DEFAULT_PLOT_PPI):
                 artist.set_color(tuple(alpha * c + (1 - alpha) for c in rgb))
                 artist.set_alpha(1)
 
-        for patch in ax.patches:
+        legend = ax.get_legend()
+        legend_patches = legend.get_patches() if legend is not None else []
+        for patch in (*ax.patches, *legend_patches):
             alpha = patch.get_alpha()
             if alpha is not None and alpha < 1:
                 rgb = to_rgb(patch.get_facecolor())
@@ -1316,8 +1328,8 @@ def export_image(result, filename, ppi=DEFAULT_PLOT_PPI):
                 rgb = to_rgb(box.get_facecolor())
                 box.set_facecolor(tuple(a * c + (1 - a) for c in rgb))
                 box.set_alpha(1)
-        if ax.get_legend() is not None:
-            ax.get_legend().get_frame().set_alpha(1.0)
+        if legend is not None:
+            legend.get_frame().set_alpha(1.0)
     # Preserve the profile margins unless the user selects tight cropping.
     ext_format = "jpeg" if ext in (".jpg", ".jpeg") else ext[1:]
     fig.savefig(
@@ -1524,6 +1536,7 @@ def draw_range_plot(ax, result):
     from matplotlib import rcParams
     from matplotlib.colors import to_rgba
     from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
 
     ax.clear()
     datasets = result["sets"] if "sets" in result else [{"name": None, "result": result}]
@@ -1536,19 +1549,17 @@ def draw_range_plot(ax, result):
     first_color = settings["curve_color"] or cycle[0]
     palette = [first_color] + [color for color in cycle if to_rgba(color) != to_rgba(first_color)]
     legend_handles = []
-    summary_fonts = {}
+    minimum_handle = bounds_handle = None
+    summaries = []
     minima = []
+    minimum_label = {"sse": "Min Sum Sq. Deviations", "sd": "Min SD", "range": "Min EQD2 range"}[method]
+    objective_unit = r"Gy$^2$" if method == "sse" else "Gy"
     for pos, dataset in enumerate(datasets):
         r = dataset["result"]
         values = r[metric]
         i = r["idx"]
         name = dataset["name"]
-        label = (
-            fill(name, width=42,
-                 break_long_words=False, break_on_hyphens=False)
-            + f" (α/β={r['ab']:g} Gy at q ≥ 0)"
-            if name else OPTIMIZATION_METHODS[method]
-        )
+        label = fill(name, width=42, break_long_words=False, break_on_hyphens=False) if name else "RD EQD2"
         # Explicit colours prevent the second curve from reusing the first
         # cycle colour when a custom first-curve colour is supplied.
         color_arg = {"color": palette[pos % len(palette)]}
@@ -1565,7 +1576,8 @@ def draw_range_plot(ax, result):
         color = line.get_color()
         bounds_color = settings["bounds_color"] or color
         dq = float(r["q"][i])
-        handle = line if settings["show_curves"] else Line2D([], [], ls="none", label=label)
+        if settings["show_curves"]:
+            legend_handles.append(line)
         if settings["show_minimum"]:
             (marker,) = ax.plot(
                 [dq],
@@ -1577,33 +1589,35 @@ def draw_range_plot(ax, result):
                 color=color,
             )
             minima.append((dq, values[i]))
-            if not settings["show_curves"]:
+            if settings["show_curves"] and minimum_handle is None:
+                marker.set_label("Minimum")
+                minimum_handle = marker
+            elif not settings["show_curves"]:
                 marker.set_label(label)
-                handle = marker
-        legend_handles.append(handle)
-        bound_measure = "range" if r["profile_measure"] == "range" else "SD"
-        bound_label = f"Profile bounds ({r['bound_pct']:g}% above minimum {bound_measure})"
+                legend_handles.append(marker)
         lower, upper = r["profile_bounds"]
         if lower is not None and upper is not None and settings["show_bounds"]:
-            ax.axvspan(lower, upper, alpha=settings["bounds_alpha"], color=bounds_color, zorder=0)
+            band = ax.axvspan(lower, upper, alpha=settings["bounds_alpha"], color=bounds_color, zorder=0)
+            if bounds_handle is None:
+                band.set_label("Profile bounds")
+                bounds_handle = band
             for edge in (lower, upper):
                 ax.axvline(edge, ls="--", lw=settings["bounds_width"],
                            alpha=0.7, color=bounds_color, zorder=1)
         if settings["show_summary"]:
-            minimum_label = {"sse": "Minimum sum of squared deviations",
-                             "sd": "Minimum sample SD", "range": "Minimum EQD2 range"}[method]
-            objective_unit = r" Gy$^2$" if method == "sse" else " Gy"
             interval = (
                 f"{lower:.3f}–{upper:.3f} Gy"
                 if lower is not None and upper is not None
                 else "Outside search interval"
             )
-            legend_handles.append(Line2D([], [], linestyle="None", marker="None", label=(
-                rf"$D_q$ = {dq:.4f} Gy" + "\n"
-                f"{minimum_label} = {values[i]:.3f}{objective_unit}\n"
-                f"{bound_label} = {interval}"
-            )))
-            summary_fonts[len(legend_handles) - 1] = settings["summary_font"]
+            lines = [f"{label}:"] if len(datasets) > 1 else []
+            lines.extend([
+                rf"$\alpha/\beta$: {r['signed_ab']:g} Gy",
+                rf"$D_q$: {dq:.4f} Gy",
+                f"{minimum_label}: {values[i]:.3f} {objective_unit}",
+                f"Profile bounds ({r['bound_pct']:g}%): {interval}",
+            ])
+            summaries.append("\n".join(lines))
     axis_font = _plot_font(settings, settings["axis_font"], bold=settings["bold_axis_labels"])
     ax.set_xlabel(settings["x_label"] or PLOT_Q_LABEL, fontproperties=axis_font)
     ax.set_ylabel(settings["y_label"] or PLOT_Y_LABELS[method], fontproperties=axis_font)
@@ -1644,8 +1658,20 @@ def draw_range_plot(ax, result):
             else (0.88 if settings["title_font"] >= 15 else 0.91)
         )
     ax.figure.subplots_adjust(left=0.14, right=0.975, top=top, bottom=min(0.48, bottom))
+    legend = None
     if settings["show_legend"]:
-        _place_profile_legend(ax, legend_handles, summary_fonts, minima, settings)
+        # In a multi-set profile the shared overlays follow each curve's color.
+        if len(datasets) > 1:
+            if minimum_handle is not None:
+                minimum_handle = Line2D([], [], marker="o", linestyle="None", color="0.35",
+                                        markersize=settings["minimum_size"], label="Minimum")
+            if bounds_handle is not None and not settings["bounds_color"]:
+                bounds_handle = Patch(color="0.35", alpha=settings["bounds_alpha"], label="Profile bounds")
+        legend_handles.extend(handle for handle in (minimum_handle, bounds_handle) if handle is not None)
+        if legend_handles:
+            legend = _place_profile_legend(ax, legend_handles, minima, settings)
+    if summaries:
+        _place_plot_stats(ax, "\n\n".join(summaries), minima, legend, settings)
 
 
 # Detailed post-optimization analysis, shared by the GUI and exports.
@@ -3162,7 +3188,13 @@ def _figure_renderer(fig):
     return RendererAgg(max(1, int(fig.bbox.width)), max(1, int(fig.bbox.height)), fig.dpi)
 
 
-def _place_profile_legend(ax, handles, summary_fonts, minima, settings):
+def _draw_plot_legend(ax, style, location, handles, *, columns=1, scale=1, anchor=None):
+    return ax.legend(handles=handles, loc=location, ncol=columns, bbox_to_anchor=anchor,
+                     prop=_plot_font(style, style["legend_font"] * scale),
+                     facecolor="white", framealpha=1, edgecolor="#dce4e8")
+
+
+def _place_profile_legend(ax, handles, minima, settings):
     """Keep the profile scale and choose an inside position clear of the minima."""
     from matplotlib.transforms import Bbox
 
@@ -3175,29 +3207,22 @@ def _place_profile_legend(ax, handles, summary_fonts, minima, settings):
         if box.overlaps(bounds):
             markers.append(box)
 
-    def make_legend(location, scale, anchor=None):
-        legend = ax.legend(handles=handles, loc=location, bbox_to_anchor=anchor,
-                           prop=_plot_font(settings, settings["legend_font"] * scale))
-        for index, size in summary_fonts.items():
-            legend.get_texts()[index].set_fontsize(size * scale)
+    def make_legend(location, anchor=None, max_height=0.88 * bounds.height):
+        columns = 1 if location in ("center left", "center right") else min(2, len(handles))
+        legend = _draw_plot_legend(ax, settings, location, handles, columns=columns, anchor=anchor)
+        box = legend.get_window_extent(renderer)
+        scale = min(1, 0.92 * bounds.width / box.width, max_height / box.height)
+        if scale < 1:
+            legend = _draw_plot_legend(ax, settings, location, handles, columns=columns,
+                                       scale=scale, anchor=anchor)
         return legend
 
     preferred = settings["legend_location"]
-    legend = make_legend(preferred, 1)
-    box = legend.get_window_extent(renderer)
-    scale = min(1, 0.92 * bounds.width / box.width, 0.88 * bounds.height / box.height)
-    if scale < 1:
-        legend = make_legend(preferred, scale)
+    for location in dict.fromkeys((preferred, *PLOT_POSITIONS)):
+        legend = make_legend(location)
         box = legend.get_window_extent(renderer)
-    if not any(box.overlaps(marker) for marker in markers):
-        return
-
-    for location in (*PLOT_POSITIONS[1:], "center"):
-        if location != preferred:
-            legend = make_legend(location, scale)
-            box = legend.get_window_extent(renderer)
-            if not any(box.overlaps(marker) for marker in markers):
-                return
+        if not any(box.overlaps(marker) for marker in markers):
+            return legend
 
     # If the corners and sides are occupied, fit the legend into the largest
     # clear horizontal band, without rescaling the plotted data.
@@ -3211,9 +3236,8 @@ def _place_profile_legend(ax, handles, summary_fonts, minima, settings):
     height, bottom = max(gaps)
     if height > 0:
         center = (bottom + height / 2 - bounds.y0) / bounds.height
-        make_legend("center", scale * min(1, 0.92 * height / box.height), (0.5, center))
-    else:
-        make_legend("upper left", scale, (1, 1))
+        return make_legend("center", (0.5, center), max_height=0.92 * height)
+    return make_legend(preferred)
 
 
 def _label_plot_points(ax, points, style):
@@ -3326,12 +3350,12 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         )
         y_ranges.append([stats["mean"] - stats["SD"], stats["mean"] + stats["SD"]])
     if show_rd_mean:
-        ax.axhline(stats["mean"], color=blue, lw=2, label=f"RD mean = {stats['mean']:.2f} Gy")
+        ax.axhline(stats["mean"], color=blue, lw=2, label="RD mean")
         y_ranges.append([stats["mean"]])
     reference = reference if show_reference else None
     if reference is not None:
         ax.axhline(
-            reference, color="gold", ls="--", lw=1.8, label=f"Reference EQD2 = {reference:.2f} Gy"
+            reference, color="gold", ls="--", lw=1.8, label="Reference EQD2"
         )
         y_ranges.append([reference])
     line = np.linspace(float(d.min()), float(d.max()), 200)
@@ -3345,7 +3369,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         y_ranges.append(lq)
         ls = a["models"]["LQ"]
         if show_lq_mean:
-            ax.axhline(ls["mean"], color=orange, ls="-.", lw=2, label=f"LQ mean = {ls['mean']:.2f} Gy")
+            ax.axhline(ls["mean"], color=orange, ls="-.", lw=2, label="LQ mean")
             y_ranges.append([ls["mean"]])
         if show_lq_trend and ls["slope"] is not None:
             trend = ls["intercept"] + ls["slope"] * line
@@ -3396,49 +3420,57 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
     order = [
         "RD EQD2",
         "RD linear fit",
-        f"RD mean = {stats['mean']:.2f} Gy",
+        "RD mean",
         r"RD mean $\pm$ SD",
     ]
     if show_lq:
         order += [
             "LQ EQD2",
             "LQ linear fit",
-            f"LQ mean = {a['models']['LQ']['mean']:.2f} Gy",
+            "LQ mean",
         ]
     if reference is not None:
-        order += [f"Reference EQD2 = {reference:.2f} Gy"]
+        order.append("Reference EQD2")
+    points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue)
+              for p, x, y in zip(rows, d, rd, strict=True)]
+    if show_lq:
+        points += [(f"{p['D_Gy']:g}/{p['n']}", x, y, orange)
+                   for p, x, y in zip(rows, d, lq, strict=True)]
+    observations = [(x, y) for _, x, y, _ in points]
     _apply_analysis_plot_style(fig, ax, style)
     legend = None
     if style["show_legend"]:
         extent = _plot_y_extent(y_ranges)
         legend = _place_plot_legend(
-            ax, ((d.min(), d.max()), extent), style,
+            ax, ((d.min(), d.max()), extent), style, observations=observations,
             handles=[by_label[label] for label in order if label in by_label],
         )
         if extent[0] >= 0 and style["y_min"] == "":
             _hide_negative_ticks(ax)
-    if show_summary or show_labels:
-        points = [(f"{p['D_Gy']:g}/{p['n']}", x, y, blue)
-                  for p, x, y in zip(rows, d, rd, strict=True)]
+    if show_summary:
+        lines = []
+        models = [("RD", show_rd_mean)]
         if show_lq:
-            points += [(f"{p['D_Gy']:g}/{p['n']}", x, y, orange)
-                       for p, x, y in zip(rows, d, lq, strict=True)]
-        if show_summary:
-            lines = []
-            for model in ("RD", "LQ") if show_lq else ("RD",):
-                summary = a["models"][model]
-                lines.append(f"{model} SD: {summary['SD']:.2f} Gy")
-                if show_ci:
-                    lines.append(f"{model} 95% CI: {summary['CI95_lower']:.2f}–{summary['CI95_upper']:.2f} Gy")
-                slope = summary["slope"]
-                if show_trend_equations and slope is not None:
-                    sign = "+" if slope >= 0 else "-"
-                    lines.append(
-                        rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}} = {summary['intercept']:.4f} {sign} {abs(slope):.4f}\,d$"
-                    )
-            _place_plot_stats(ax, "\n".join(lines), [(x, y) for _, x, y, _ in points], legend, style)
-        if show_labels:
-            _label_plot_points(ax, points, style)
+            models.append(("LQ", show_lq_mean))
+        for model, show_mean in models:
+            summary = a["models"][model]
+            if show_mean:
+                lines.append(f"{model} mean: {summary['mean']:.2f} Gy")
+            lines.append(f"{model} SD: {summary['SD']:.2f} Gy")
+            if show_ci:
+                lines.append(f"{model} 95% CI: {summary['CI95_lower']:.2f}–{summary['CI95_upper']:.2f} Gy")
+            slope = summary["slope"]
+            if show_trend_equations and slope is not None:
+                sign = "+" if slope >= 0 else "-"
+                lines.append(
+                    rf"$\mathrm{{EQD2}}_{{\mathrm{{{model}}}}}$ fit: "
+                    rf"${summary['intercept']:.4f} {sign} {abs(slope):.4f}\,d$"
+                )
+        if reference is not None:
+            lines.append(f"Reference EQD2: {reference:.2f} Gy")
+        _place_plot_stats(ax, "\n".join(lines), observations, legend, style)
+    if show_labels:
+        _label_plot_points(ax, points, style)
     return ax
 
 
@@ -3453,16 +3485,16 @@ def _place_plot_stats(ax, content, observations, legend, style):
     legend_box = legend.get_window_extent(renderer).padded(renderer.points_to_pixels(4)) if legend else None
     text = ax.text(0, 0, content, transform=ax.transAxes,
                    fontproperties=_plot_font(style, style["summary_font"]),
-                   linespacing=1.2, zorder=6,
+                   multialignment="left", linespacing=1.2, zorder=6,
                    bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.95, "pad": 2.0})
     size = text.get_window_extent(renderer)
     text.set_fontsize(text.get_fontsize() * min(1, 0.88 * bounds.width / size.width,
                                              0.88 * bounds.height / size.height))
-    preferred = style.get("stats_location", "best")
-    locations = dict.fromkeys((preferred, "upper left", "lower left", *PLOT_POSITIONS[1:]))
+    preferred = style.get("stats_location", DEFAULT_PLOT_SETTINGS["stats_location"])
 
     def place(location):
-        vertical, horizontal = location.split()
+        vertical, _, horizontal = location.partition(" ")
+        horizontal = horizontal or "center"
         va = {"upper": "top", "center": "center", "lower": "bottom"}[vertical]
         text.set(position=({"left": 0.025, "center": 0.5, "right": 0.975}[horizontal],
                            {"bottom": 0.025, "center": 0.5, "top": 0.975}[va]), ha=horizontal, va=va)
@@ -3471,14 +3503,13 @@ def _place_plot_stats(ax, content, observations, legend, style):
         place(location)
         box = text.get_window_extent(renderer).padded(renderer.points_to_pixels(2))
         return (legend_box is not None and box.overlaps(legend_box),
-                location != preferred, sum(box.overlaps(marker) for marker in markers))
+                sum(box.overlaps(marker) for marker in markers), location != preferred)
 
-    candidates = [location for location in locations if location != "best"]
     font_size = text.get_fontsize()
     for scale in (1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5):
         text.set_fontsize(font_size * scale)
         score, location = min(
-            ((collisions(candidate), candidate) for candidate in candidates), key=lambda item: item[0]
+            ((collisions(candidate), candidate) for candidate in PLOT_POSITIONS), key=lambda item: item[0]
         )
         if not score[0]:
             break
@@ -3497,22 +3528,16 @@ def _hide_negative_ticks(ax):
         ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
 
 
-def _place_plot_legend(ax, extent, style, *, handles=None):
-    """Reserve space on the selected edge, clear of the plotted observations."""
+def _place_plot_legend(ax, extent, style, *, observations, handles=None):
+    """Reserve space if needed to keep the legend clear of the observations."""
     from matplotlib.transforms import Bbox, TransformedBbox
 
     renderer = _figure_renderer(ax.figure)
     bounds = ax.get_window_extent(renderer)
     limits = (ax.get_xlim(), ax.get_ylim())
     location = style["legend_location"]
-    if location == "best":
-        candidates = ((1, 0, "lower center"), (1, 1, "upper center"),
-                      (0, 0, "center left"), (0, 1, "center right"))
-        location = max(candidates, key=lambda p: (1 if p[1] == 0 else -1)
-                       * (extent[p[0]][p[1]] - limits[p[0]][p[1]])
-                       / (limits[p[0]][1] - limits[p[0]][0]))[2]
     horizontal = location in ("center left", "center right")
-    at_end = location in ("upper left", "upper center", "upper right", "center right")
+    at_end = location.startswith("upper") or location in ("center", "center right")
     axis = 0 if horizontal else 1
     low, high = limits[axis]
     view = bounds.intervalx if horizontal else bounds.intervaly
@@ -3521,29 +3546,28 @@ def _place_plot_legend(ax, extent, style, *, handles=None):
         ends = box.intervalx if horizontal else box.intervaly
         return view[1] - ends[0] if at_end else ends[1] - view[0]
 
-    def make_legend(count, scale):
-        font = _plot_font(style, style["legend_font"] * scale)
-        return ax.legend(handles=handles, loc=location, ncol=count, prop=font,
-                         facecolor="white", framealpha=1, edgecolor="#dce4e8")
-
     # Keep the requested font if either layout fits. On small axes, use the layout
     # that can retain the largest font while leaving room for the data.
     layouts = []
     for count in ((1, 2) if horizontal else (2, 1)):
-        legend = make_legend(count, 1)
+        legend = _draw_plot_legend(ax, style, location, handles, columns=count)
         box = legend.get_window_extent(renderer)
         ratio = min(1, 0.94 * bounds.width / box.width, 0.94 * bounds.height / box.height,
-                    0.48 * (view[1] - view[0]) / depth(box))
+                    0.48 * (view[1] - view[0]) / (box.height if location == "center" else depth(box)))
         if ratio == 1:
             break
         layouts.append((ratio, count))
     else:
         ratio, count = max(layouts)
-        legend = make_legend(count, ratio)
+        legend = _draw_plot_legend(ax, style, location, handles, columns=count, scale=ratio)
         box = legend.get_window_extent(renderer)
 
     length = view[1] - view[0]
     gap = min(renderer.points_to_pixels(10), 0.12 * length)
+    if location == "center":
+        padded = box.padded(gap)
+        if not any(padded.contains(*point) for point in ax.transData.transform(observations)):
+            return legend
     fraction = min(0.8, (depth(box) + gap) / length)
     data_edge = extent[axis][int(at_end)]
     edge = float(np.clip(data_edge, low, high))
@@ -3609,9 +3633,7 @@ def draw_clinical_plot(
     trend = clinical["linear"]
     if show_clinical_trend and trend is not None:
         values = clinical["mean"][1] + trend["slope"] * (dose_grid - clinical["mean"][0])
-        label = (rf"Linear regression ($R^2={trend['r_squared']:.3f}$)"
-                 if trend["r_squared"] is not None else "Linear regression")
-        ax.plot(dose_grid, values, color="#44566c", linestyle="--", label=label)
+        ax.plot(dose_grid, values, color="#44566c", linestyle="--", label="Linear regression")
         y_ranges.append(values)
     x_pad = max(1.0, (high[0] - low[0]) * 0.12)
     x_limits = (low[0] - x_pad, high[0] + x_pad)
@@ -3640,7 +3662,9 @@ def draw_clinical_plot(
     ax.grid(color="#dce4e8", linestyle=":")
     fig.suptitle(CLINICAL_TITLE, y=0.975)
     _apply_analysis_plot_style(fig, ax, style)
-    legend = _place_plot_legend(ax, (x_extent, extent), style) if style["show_legend"] else None
+    legend = None
+    if style["show_legend"]:
+        legend = _place_plot_legend(ax, (x_extent, extent), style, observations=clinical["points"])
     if fit is not None and ax.get_xlim() != x_limits:
         fit_grid = np.linspace(*ax.get_xlim(), 160)
         fit_bed = fit_grid * fit["bed_per_eqd2"]
@@ -3649,19 +3673,21 @@ def draw_clinical_plot(
             band.set_data(fit_grid, *_logistic_control_interval(fit, fit_bed))
     if show_summary:
         lines = [
-            f"Mean LTC = {clinical['mean'][1]:.2f}%",
-            f"Mean RD EQD2 = {clinical['mean'][0]:.2f} Gy",
-            f"LTC span = {high[1] - low[1]:.2f} pp",
-            f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
+            f"Mean LTC: {clinical['mean'][1]:.2f}%",
+            f"Mean RD EQD2: {clinical['mean'][0]:.2f} Gy",
+            f"LTC span: {high[1] - low[1]:.2f} pp",
+            f"RD EQD2 span: {clinical['rd_span']:.2f} Gy",
         ]
+        if show_clinical_trend and trend is not None and trend["r_squared"] is not None:
+            lines.append(rf"Linear fit $R^2$: {trend['r_squared']:.3f}")
         if fit is not None:
             bed50 = fit["bed50_Gy"]
             if bed50 is None:
-                lines.append("No positive BED at 50% LTC")
+                lines.append(r"Logistic $\mathrm{BED}_{50}$: No positive value")
             else:
                 lines.extend([
-                    rf"Logistic $\mathrm{{BED}}_{{50}}$ = {bed50:.2f} Gy",
-                    rf"Logistic $\gamma_{{50}}$ = {fit['gamma50']:.3g}",
+                    rf"Logistic $\mathrm{{BED}}_{{50}}$: {bed50:.2f} Gy",
+                    rf"Logistic $\gamma_{{50}}$: {fit['gamma50']:.3g}",
                 ])
         _place_plot_stats(ax, "\n".join(lines), clinical["points"], legend, style)
     y_min, y_max = ax.get_ylim()
@@ -3812,14 +3838,13 @@ def plot_output_defaults(kind, data=None, display=None):
                 title="RD and LQ EQD2 versus dose per fraction" if has_lq else "RD EQD2 versus dose per fraction",
                 x_label=DISPERSION_X_LABEL, y_label=DISPERSION_Y_LABEL,
                 show_lq=show_lq, show_ci=display.get("show_ci", True), show_summary=True,
-                stats_location="best",
             )
             style.update(dict.fromkeys(DISPERSION_OVERLAYS, True))
         else:
             style.update(title=CLINICAL_TITLE, x_label=CLINICAL_X_LABEL, y_label=CLINICAL_Y_LABEL,
                          show_logistic=display.get("show_logistic", False),
                          show_logistic_ci=display.get("show_logistic_ci", False),
-                         show_summary=display.get("show_summary", False), stats_location="best")
+                         show_summary=display.get("show_summary", False))
             style.update(dict.fromkeys(CLINICAL_OVERLAYS, True))
             style["show_clinical_trend"] = display.get("show_clinical_trend", False)
     return dict(style, format=DEFAULT_PLOT_FORMAT, ppi=DEFAULT_PLOT_PPI)
@@ -3869,9 +3894,6 @@ def _plot_output_style(values, defaults):
     for key in ("line_style", "grid_style"):
         if key in values:
             values[key] = labels.get(values[key], values[key])
-    for key in ("legend_location", "stats_location"):
-        if key in values:
-            values[key] = str(values[key]).lower()
     validated = normalized_plot_settings(values)
     for key in defaults.keys() - validated.keys() - {"format", "ppi"}:
         validated[key] = values[key]
@@ -3879,8 +3901,6 @@ def _plot_output_style(values, defaults):
     if validated["format"] not in IMAGE_FORMATS:
         raise ValueError("Select an image format.")
     validated["ppi"] = _validated_ppi(values["ppi"])
-    if "stats_location" in defaults and validated["stats_location"] not in PLOT_POSITIONS:
-        raise ValueError("Invalid statistics location.")
     return {key: validated[key] for key in defaults}
 
 
@@ -3899,6 +3919,7 @@ PLOT_OUTPUT_GROUPS = {
                    ("bold_title", "Bold title"), ("bold_axis_labels", "Bold axis labels")],
     "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
                    ("show_summary", "Show statistics"), ("legend_location", "Legend position"),
+                   ("stats_location", "Statistics position"),
                    ("curve_color", "Primary series color"), ("minimum_size", "Marker size (pt)"),
                    ("line_style", "Line style"), ("line_width", "Line width (pt, optional)"),
                    ("grid_style", "Grid line style"), ("grid_alpha", "Grid line opacity")],
@@ -3908,19 +3929,18 @@ PLOT_SPECIFIC_FIELDS = {
                 ("show_minimum", "Show minimum markers"), ("bounds_color", "Profile bounds color (optional)"),
                 ("bounds_width", "Profile bounds line width (pt)"), ("bounds_alpha", "Profile band opacity")],
     "dispersion": [("show_labels", "Show point labels"), ("show_lq", "Show LQ EQD2"),
-                   ("show_ci", "Show 95% confidence intervals"), ("stats_location", "Statistics position"),
+                   ("show_ci", "Show 95% confidence intervals"),
                    *DISPERSION_OVERLAYS.items()],
     "clinical": [("show_labels", "Show point labels"), *CLINICAL_OVERLAYS.items(),
                  ("show_logistic", "Show logistic regression fit"),
-                 ("show_logistic_ci", "Show logistic regression 95% CI"),
-                 ("stats_location", "Statistics position")],
+                 ("show_logistic_ci", "Show logistic regression 95% CI")],
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
     "line_style": tuple(PLOT_LINE_STYLE_LABELS.values()),
     "grid_style": tuple(PLOT_LINE_STYLE_LABELS[style] for style in PLOT_LINE_STYLES),
-    "legend_location": tuple(position.capitalize() for position in PLOT_POSITIONS),
-    "stats_location": tuple(position.capitalize() for position in PLOT_POSITIONS),
+    "legend_location": tuple(PLOT_POSITIONS.values()),
+    "stats_location": tuple(PLOT_POSITIONS.values()),
 }
 STANDARD_PLOT_ACTION = "Standardize plots…"
 
@@ -3929,7 +3949,7 @@ def _plot_field_text(key, value):
     if key in ("line_style", "grid_style"):
         return PLOT_LINE_STYLE_LABELS[value]
     if key in ("legend_location", "stats_location"):
-        return value.capitalize()
+        return PLOT_POSITIONS[value]
     return value
 
 

@@ -567,7 +567,8 @@ def check_plot_presentation(app, detail):
                "tight_crop": False, "show_title": False, "font_family": "Computer Modern",
                "title_font": 11, "axis_font": 10, "tick_font": 8.5, "legend_font": 8.5,
                "summary_font": 8.5, "bold_title": True, "bold_axis_labels": False,
-               "show_grid": True, "show_legend": True, "legend_location": "lower right"}
+               "show_grid": True, "show_legend": True, "legend_location": "lower right",
+               "stats_location": "upper left"}
     for kind in app.PLOT_NAMES:
         defaults = app.plot_output_defaults(kind)
         assert {key: defaults[key] for key in factory} == factory
@@ -585,25 +586,28 @@ def check_plot_presentation(app, detail):
     fig.canvas.draw()
     legend = ax.get_legend()
     entries = [text.get_text() for text in legend.get_texts()]
-    assert len(entries) == 4 and not ax.texts
+    assert entries == [curve["name"] for curve in curves] + ["Minimum", "Profile bounds"]
+    assert len(ax.texts) == 1 and ax.texts[0].get_bbox_patch().get_edgecolor()[-1] == 0
+    summaries = ax.texts[0].get_text().split("\n\n")
     assert sum(line.get_marker() == "o" for line in ax.lines) == len(curves)
     assert ax.title.get_fontweight() == "bold" and ax.xaxis.label.get_fontweight() == "normal"
     assert ax.title.get_fontfamily()[0] == "cmb10"
     assert ax.xaxis.label.get_fontfamily()[0] == "cmr10"
     assert ax.xaxis.label.get_math_fontfamily() == "cm"
-    for index, curve in enumerate(curves):
+    for curve, statistics in zip(curves, summaries, strict=True):
         result = curve["result"]
         minimum = result["idx"]
-        assert entries[2 * index].startswith(curve["name"])
-        assert sum(curve["name"] in entry for entry in entries) == 1
-        statistics = entries[2 * index + 1]
-        assert "Minimum sum of squared deviations" in statistics and "above minimum SD" in statistics
-        assert f"{result['q'][minimum]:.4f} Gy" in statistics
-        assert f"{result['sse'][minimum]:.3f} Gy$^2$" in statistics
+        lines = statistics.splitlines()
+        assert lines[0] == f"{curve['name']}:"
+        assert lines[1] == rf"$\alpha/\beta$: {result['signed_ab']:g} Gy"
+        assert lines[2] == f"$D_q$: {result['q'][minimum]:.4f} Gy"
+        assert lines[3] == f"Min Sum Sq. Deviations: {result['sse'][minimum]:.3f} Gy$^2$"
+        assert lines[4].startswith(f"Profile bounds ({result['bound_pct']:g}%): ")
 
     app.draw_range_plot(ax, {
         "sets": curves, "method": "sse", "plot_settings": {"show_legend": False},
     })
+    assert ax.get_legend() is None and len(ax.texts) == 1
     original_limits = ax.get_ylim()
     for location in app.PLOT_POSITIONS:
         app.draw_range_plot(ax, {
@@ -615,6 +619,7 @@ def check_plot_presentation(app, detail):
         bounds = ax.get_window_extent()
         assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
         assert ax.get_ylim() == original_limits
+        assert not ax.texts[0].get_window_extent(fig.canvas.get_renderer()).overlaps(legend)
         for dataset in curves:
             result = dataset["result"]
             idx = result["idx"]
@@ -627,6 +632,15 @@ def check_plot_presentation(app, detail):
     })
     assert not ax.patches
     assert all(line.get_marker() == "o" for line in ax.lines if line.get_visible())
+    assert [text.get_text() for text in ax.get_legend().get_texts()] == [curve["name"] for curve in curves]
+    for index, location in enumerate(app.PLOT_POSITIONS):
+        app.draw_range_plot(ax, {
+            "sets": curves[:1], "method": "sse",
+            "plot_settings": {"show_minimum": False, "show_legend": False, "stats_location": location},
+        })
+        x, y = ax.texts[0].get_position()
+        assert x == (0.025, 0.5, 0.975)[index % 3]
+        assert y == (0.975, 0.5, 0.025)[index // 3]
 
     for kind, data, draw, display in (
         ("dispersion", detail, app.draw_dispersion_plot, {"show_lq": True, "show_ci": True}),
@@ -652,14 +666,15 @@ def check_plot_presentation(app, detail):
             stats = [text.get_text() for text in ax.texts if text.get_gid() != "prescription-label"]
             assert len(stats) == 1
             lines = stats[0].splitlines()
-            assert len(lines) == 6
-            for offset, model in ((0, "RD"), (3, "LQ")):
+            assert len(lines) == 8
+            for offset, model in ((0, "RD"), (4, "LQ")):
                 data_stats = detail["models"][model]
-                assert lines[offset] == f"{model} SD: {data_stats['SD']:.2f} Gy"
-                assert lines[offset + 1] == (
+                assert lines[offset] == f"{model} mean: {data_stats['mean']:.2f} Gy"
+                assert lines[offset + 1] == f"{model} SD: {data_stats['SD']:.2f} Gy"
+                assert lines[offset + 2] == (
                     f"{model} 95% CI: {data_stats['CI95_lower']:.2f}–{data_stats['CI95_upper']:.2f} Gy"
                 )
-                assert rf"\mathrm{{{model}}}" in lines[offset + 2]
+                assert rf"\mathrm{{{model}}}" in lines[offset + 3] and " fit: " in lines[offset + 3]
         else:
             # A compact export can show the logistic curve, summary, and a large legend font.
             fig.set_size_inches(3, 2.5)
@@ -718,9 +733,9 @@ def check_dispersion_overlays(app, detail):
     expected = {
         "show_rd_trend": "RD linear fit",
         "show_lq_trend": "LQ linear fit",
-        "show_reference": "Reference EQD2 = 350.00 Gy",
-        "show_rd_mean": f"RD mean = {detail['models']['RD']['mean']:.2f} Gy",
-        "show_lq_mean": f"LQ mean = {detail['models']['LQ']['mean']:.2f} Gy",
+        "show_reference": "Reference EQD2",
+        "show_rd_mean": "RD mean",
+        "show_lq_mean": "LQ mean",
         "show_sd_band": r"RD mean $\pm$ SD",
     }
     fig = Figure()
@@ -729,12 +744,14 @@ def check_dispersion_overlays(app, detail):
         legend = {text.get_text() for text in ax.get_legend().get_texts()}
         assert legend == (set(expected.values()) - {removed}) | {"RD EQD2", "LQ EQD2"}
         assert (ax.get_ylim()[1] >= 350) == (option != "show_reference")
+        assert ("Reference EQD2: 350.00 Gy" in ax.texts[0].get_text()) == (option != "show_reference")
         assert all(rf"\mathrm{{{model}}}" in ax.texts[0].get_text() for model in ("RD", "LQ"))
     ax = app.draw_dispersion_plot(fig, detail, show_trend_equations=False)
     assert len(ax.lines) == 4 and all("\\mathrm{EQD2}" not in text.get_text() for text in ax.texts)
     for show_lq, labels in ((False, ["RD"]), (True, ["RD", "LQ"])):
         ax = app.draw_dispersion_plot(fig, detail, show_lq=show_lq, show_ci=False,
-                                      show_labels=False, show_trend_equations=False)
+                                      show_labels=False, show_trend_equations=False,
+                                      show_rd_mean=False, show_lq_mean=False)
         assert ax.texts[0].get_text().splitlines() == [
             f"{model} SD: {detail['models'][model]['SD']:.2f} Gy" for model in labels
         ]
@@ -1092,16 +1109,17 @@ def check_clinical_evaluation(app, folder):
         assert len(texts) == int(show_summary)
         if show_summary:
             expected = [
-                f"Mean LTC = {clinical['mean'][1]:.2f}%",
-                f"Mean RD EQD2 = {clinical['mean'][0]:.2f} Gy",
-                "LTC span = 100.00 pp",
-                f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
+                f"Mean LTC: {clinical['mean'][1]:.2f}%",
+                f"Mean RD EQD2: {clinical['mean'][0]:.2f} Gy",
+                "LTC span: 100.00 pp",
+                f"RD EQD2 span: {clinical['rd_span']:.2f} Gy",
             ]
+            expected.append(rf"Linear fit $R^2$: {clinical['linear']['r_squared']:.3f}")
             if show_logistic:
                 fit = clinical["logistic"]
                 expected.extend([
-                    rf"Logistic $\mathrm{{BED}}_{{50}}$ = {fit['bed50_Gy']:.2f} Gy",
-                    rf"Logistic $\gamma_{{50}}$ = {fit['gamma50']:.3g}",
+                    rf"Logistic $\mathrm{{BED}}_{{50}}$: {fit['bed50_Gy']:.2f} Gy",
+                    rf"Logistic $\gamma_{{50}}$: {fit['gamma50']:.3g}",
                 ])
             assert texts[0].get_text().splitlines() == expected
 
@@ -1922,13 +1940,13 @@ def check_gui(app, db_path, result):
                 initial_preview = preview_image(output)
                 assert not save_path.exists()
                 location = output_field(output, "Statistics position")
-                assert location.get() == "Best"
-                location.set("Upper left")
+                assert location.get() == "Top left"
+                location.set("Bottom center")
                 assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
                 assert float(output_field(output, "Width (in)").get()) == 7
                 assert float(output_field(output, "Height (in)").get()) == 5.3
                 assert output_field(output, "Font family").get() == "Computer Modern"
-                assert output_field(output, "Legend position").get() == "Lower right"
+                assert output_field(output, "Legend position").get() == "Bottom right"
                 output_field(output, "File format").set("JPG")
                 resolution = output_field(output, "Raster resolution (ppi)")
                 resolution.delete(0, "end")
@@ -1958,7 +1976,7 @@ def check_gui(app, db_path, result):
                 output = dialog("Save plot — Clinical evaluation")
                 assert output_field(output, "File format").get() == "JPG"
                 assert output_field(output, "Raster resolution (ppi)").get() == "96"
-                assert output_field(output, "Statistics position").get() == "Upper left"
+                assert output_field(output, "Statistics position").get() == "Bottom center"
                 clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
                                      and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
                 assert all(w.instate(["!selected"]) for w in clinical_overlays)
@@ -2033,21 +2051,26 @@ def check_gui(app, db_path, result):
                 output_field(standardize, "Title font size (pt)").insert(0, "14")
                 output_field(standardize, "Show grid").set("No")
                 output_field(standardize, "Legend position").set("center right")
+                output_field(standardize, "Statistics position").set("Top right")
                 button("Apply to all plots", standardize).invoke()
                 preferences = app._plot_preferences(plot_preferences_path)
                 for kind in app.PLOT_NAMES:
                     assert preferences[kind] == {
                         **previous.get(kind, {}), "font_family": "DejaVu Serif",
                         "title_font": 14.0, "show_grid": False, "legend_location": "center right",
+                        "stats_location": "upper right",
                     }
                 button("Save plot…", analysis).invoke()
                 output = dialog("Save plot — EQD2 dispersion")
                 assert output_field(output, "Font family").get() == "DejaVu Serif"
                 assert float(output_field(output, "Title font size (pt)").get()) == 14
                 assert output_field(output, "Legend position").get() == "Center right"
-                assert tuple(output_field(output, "Statistics position").cget("values")) == tuple(
-                    position.capitalize() for position in app.PLOT_POSITIONS
-                )
+                assert output_field(output, "Statistics position").get() == "Top right"
+                for label in ("Legend position", "Statistics position"):
+                    assert tuple(output_field(output, label).cget("values")) == (
+                        "Top left", "Top center", "Top right", "Center left", "Center", "Center right",
+                        "Bottom left", "Bottom center", "Bottom right",
+                    )
                 button("Cancel", output).invoke()
 
                 analysis_tabs.select(clinical_tab)
@@ -2414,7 +2437,7 @@ def run_checks(report_path, include_gui=True):
             check_prescription_plot_labels(app, details)
             passed("Point labels and clinical legend stay inside the plot without covering points")
             check_plot_presentation(app, details)
-            passed("Plot typography, profile legend clearance, and Dq in the legend statistics")
+            passed("Plot typography, profile legend clearance, and independent statistics blocks")
             check_dispersion_overlays(app, details)
             passed("Dispersion legend clearance and independent dispersion and clinical overlays")
             check_prescription_simulation(app)
@@ -2463,14 +2486,18 @@ def run_checks(report_path, include_gui=True):
             assert app.read_plot_settings(preferences)["width_in"] == 9.0
             position_preferences = folder / "plot_position_settings.json"
             app._save_plot_preferences(position_preferences, "dispersion", {"stats_location": "upper right"})
-            app._save_plot_preferences(position_preferences, "clinical", {"stats_location": "lower left"})
+            app._save_plot_preferences(position_preferences, "clinical", {"stats_location": "best"})
+            defaults = app.plot_output_defaults("clinical")
+            saved = app._plot_preferences(position_preferences)["clinical"]
+            assert app._plot_output_style({**defaults, **saved}, defaults)["stats_location"] == "upper left"
             updated = app._standardize_plot_preferences(
-                position_preferences, {"show_summary": True, "stats_location": "upper left"}
+                position_preferences, {"show_summary": True, "stats_location": "Bottom center",
+                                       "legend_location": "Center"}
             )
-            assert updated["dispersion"]["stats_location"] == "upper right"
-            assert updated["clinical"]["stats_location"] == "lower left"
+            assert all(updated[kind]["stats_location"] == "lower center" for kind in app.PLOT_NAMES)
+            assert all(updated[kind]["legend_location"] == "center" for kind in app.PLOT_NAMES)
             assert all(updated[kind]["show_summary"] for kind in app.PLOT_NAMES)
-            passed("Plot preference persistence and independent statistics positions")
+            passed("Plot preference persistence and shared legend and statistics position choices")
             if include_gui:
                 check_gui(app, folder / "gui.sqlite3", result)
                 report["gui"] = "passed"
