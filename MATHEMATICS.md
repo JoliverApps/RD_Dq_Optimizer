@@ -247,7 +247,11 @@ when it falls outside the observed interval.
 
 For a fixed RD descriptor pair, BED is proportional to EQD2. The app uses this
 conversion to report $\mathrm{EQD2}_{50}$ and to plot the fitted curve across the full
-displayed EQD2 range.
+displayed EQD2 range. The optional pointwise 95% confidence band for the fitted mean
+uses a prescription-level HC1 sandwich covariance. At each dose the app forms a Wald
+interval for the fitted log odds and transforms both limits to percentages with the
+inverse logit. This calculation requires more than two observations and a stable
+covariance estimate. The RD calibration is held fixed.
 
 ## Implementation reference
 

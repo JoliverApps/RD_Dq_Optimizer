@@ -736,6 +736,7 @@ DEFAULT_PLOT_SETTINGS = {
     "axis_font": 10.0,
     "tick_font": 8.5,
     "legend_font": 8.5,
+    "point_label_font": 8.0,
     "summary_font": 8.5,
     "line_width": 2.0,
     "minimum_size": 5.0,
@@ -768,7 +769,7 @@ DEFAULT_PLOT_SIZE = (DEFAULT_PLOT_SETTINGS["width_in"], DEFAULT_PLOT_SETTINGS["h
 PLOT_NUMBER_LIMITS = {
     "width_in": (3, 24), "height_in": (2.5, 18),
     "title_font": (6, 36), "axis_font": (6, 30), "tick_font": (5, 25),
-    "legend_font": (5, 25), "summary_font": (5, 25),
+    "legend_font": (5, 25), "summary_font": (5, 25), "point_label_font": (5, 25),
     "line_width": (0.2, 8), "minimum_size": (1, 18), "bounds_width": (0.2, 5),
     "bounds_alpha": (0, 0.8), "grid_alpha": (0, 1),
 }
@@ -1889,10 +1890,29 @@ def _fit_control_logistic(bed, control, progress=None):
     bed50 = center - intercept / slope
     if not math.isfinite(bed50) or bed50 <= 0:
         bed50 = None
+
+    covariance = None
+    if len(y) > 2:
+        design = np.column_stack((np.ones_like(x), x))
+        log_odds = intercept + scaled_slope * x
+        probability, complement = expit(log_odds), expit(-log_odds)
+        residual = (1 - y) * probability - y * complement
+        information = (design.T * (probability * complement)) @ design
+        try:
+            influence = np.linalg.solve(information, design.T * residual)
+        except np.linalg.LinAlgError:
+            pass
+        else:
+            # HC1 sandwich covariance for equal-weight fractional outcomes.
+            influence[1] /= scale
+            estimate = (len(y) / (len(y) - 2)) * (influence @ influence.T)
+            if np.all(np.isfinite(estimate)):
+                covariance = estimate
     return {
         "center_Gy": center,
         "intercept": intercept,
         "slope_per_Gy": slope,
+        "coefficient_covariance": covariance,
         "bed_range_Gy": (float(bed.min()), float(bed.max())),
         "bed50_Gy": bed50,
         "gamma50": bed50 * (slope / 4) if bed50 is not None else None,
@@ -1904,6 +1924,20 @@ def _logistic_control_prediction(fit, bed):
     from scipy.special import expit
 
     return 100 * expit(fit["intercept"] + fit["slope_per_Gy"] * (np.asarray(bed) - fit["center_Gy"]))
+
+
+def _logistic_control_interval(fit, bed):
+    """Return pointwise 95% confidence limits for the fitted mean, when estimable."""
+    from scipy.special import expit, ndtri
+
+    covariance = fit.get("coefficient_covariance")
+    if covariance is None:
+        return None
+    offset = np.asarray(bed) - fit["center_Gy"]
+    log_odds = fit["intercept"] + fit["slope_per_Gy"] * offset
+    variance = covariance[0, 0] + offset * (2 * covariance[0, 1] + offset * covariance[1, 1])
+    margin = ndtri(0.975) * np.sqrt(np.maximum(variance, 0))
+    return 100 * expit(log_odds - margin), 100 * expit(log_odds + margin)
 
 
 def _clinical_eqd2_spans(points, rows):
@@ -3190,7 +3224,7 @@ def _label_plot_points(ax, points, style):
     points = list(points)
     if not points:
         return
-    font = _plot_font(style, 8)
+    font = _plot_font(style, style.get("point_label_font", DEFAULT_PLOT_SETTINGS["point_label_font"]))
     fig = ax.figure
     renderer = _figure_renderer(fig)
     scale = fig.dpi / 72
@@ -3439,7 +3473,16 @@ def _place_plot_stats(ax, content, observations, legend, style):
         return (legend_box is not None and box.overlaps(legend_box),
                 location != preferred, sum(box.overlaps(marker) for marker in markers))
 
-    place(min((location for location in locations if location != "best"), key=collisions))
+    candidates = [location for location in locations if location != "best"]
+    font_size = text.get_fontsize()
+    for scale in (1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5):
+        text.set_fontsize(font_size * scale)
+        score, location = min(
+            ((collisions(candidate), candidate) for candidate in candidates), key=lambda item: item[0]
+        )
+        if not score[0]:
+            break
+    place(location)
 
 
 def _plot_y_extent(ranges):
@@ -3525,7 +3568,8 @@ def _place_plot_legend(ax, extent, style, *, handles=None):
 
 def draw_clinical_plot(
     fig, clinical, show_labels=True, show_summary=True, style=None, *,
-    show_logistic=False, show_mean=True, show_clinical_trend=True, show_cluster=True
+    show_logistic=False, show_logistic_ci=False, show_mean=True, show_clinical_trend=True,
+    show_cluster=True,
 ):
     """Plot observations, descriptive statistics, and the optional logistic regression curve."""
     from matplotlib.patches import Rectangle
@@ -3574,10 +3618,16 @@ def draw_clinical_plot(
     fit = clinical["logistic"] if show_logistic else None
     if fit is not None:
         fit_grid = np.linspace(*x_limits, 160)
-        values = _logistic_control_prediction(fit, fit_grid * fit["bed_per_eqd2"])
+        fit_bed = fit_grid * fit["bed_per_eqd2"]
+        values = _logistic_control_prediction(fit, fit_bed)
         (fit_line,) = ax.plot(fit_grid, values, color="#a34819", linewidth=1.8,
                               label="Logistic regression fit")
         y_ranges.append(values)
+        interval = _logistic_control_interval(fit, fit_bed) if show_logistic_ci else None
+        if interval is not None:
+            band = ax.fill_between(fit_grid, *interval, facecolor="#f2ded4", edgecolor="none",
+                                   zorder=0.3, label="Logistic fit 95% CI")
+            y_ranges.extend(interval)
     extent = _plot_y_extent(y_ranges)
     low_y, high_y = np.clip(extent, 0, 100)
     y_pad = max(2.5, (high_y - low_y) * 0.12)
@@ -3593,11 +3643,15 @@ def draw_clinical_plot(
     legend = _place_plot_legend(ax, (x_extent, extent), style) if style["show_legend"] else None
     if fit is not None and ax.get_xlim() != x_limits:
         fit_grid = np.linspace(*ax.get_xlim(), 160)
-        fit_line.set_data(fit_grid, _logistic_control_prediction(fit, fit_grid * fit["bed_per_eqd2"]))
+        fit_bed = fit_grid * fit["bed_per_eqd2"]
+        fit_line.set_data(fit_grid, _logistic_control_prediction(fit, fit_bed))
+        if interval is not None:
+            band.set_data(fit_grid, *_logistic_control_interval(fit, fit_bed))
     if show_summary:
         lines = [
             f"Mean LTC = {clinical['mean'][1]:.2f}%",
             f"Mean RD EQD2 = {clinical['mean'][0]:.2f} Gy",
+            f"LTC span = {high[1] - low[1]:.2f} pp",
             f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
         ]
         if fit is not None:
@@ -3764,6 +3818,7 @@ def plot_output_defaults(kind, data=None, display=None):
         else:
             style.update(title=CLINICAL_TITLE, x_label=CLINICAL_X_LABEL, y_label=CLINICAL_Y_LABEL,
                          show_logistic=display.get("show_logistic", False),
+                         show_logistic_ci=display.get("show_logistic_ci", False),
                          show_summary=display.get("show_summary", False), stats_location="best")
             style.update(dict.fromkeys(CLINICAL_OVERLAYS, True))
             style["show_clinical_trend"] = display.get("show_clinical_trend", False)
@@ -3838,7 +3893,9 @@ PLOT_OUTPUT_GROUPS = {
                       ("y_max", "Y-axis maximum (optional)"), ("show_title", "Show plot title")],
     "Typography": [("font_family", "Font family"), ("title_font", "Title font size (pt)"),
                    ("axis_font", "Axis label font size (pt)"), ("tick_font", "Tick label font size (pt)"),
-                   ("legend_font", "Legend font size (pt)"), ("summary_font", "Statistics font size (pt)"),
+                   ("legend_font", "Legend font size (pt)"),
+                   ("point_label_font", "Point labels font size (pt)"),
+                   ("summary_font", "Statistics font size (pt)"),
                    ("bold_title", "Bold title"), ("bold_axis_labels", "Bold axis labels")],
     "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
                    ("show_summary", "Show statistics"), ("legend_location", "Legend position"),
@@ -3850,11 +3907,13 @@ PLOT_SPECIFIC_FIELDS = {
     "profile": [("show_curves", "Show objective function curves"), ("show_bounds", "Show profile bounds"),
                 ("show_minimum", "Show minimum markers"), ("bounds_color", "Profile bounds color (optional)"),
                 ("bounds_width", "Profile bounds line width (pt)"), ("bounds_alpha", "Profile band opacity")],
-    "dispersion": [("show_labels", "Show prescription labels"), ("show_lq", "Show LQ EQD2"),
+    "dispersion": [("show_labels", "Show point labels"), ("show_lq", "Show LQ EQD2"),
                    ("show_ci", "Show 95% confidence intervals"), ("stats_location", "Statistics position"),
                    *DISPERSION_OVERLAYS.items()],
-    "clinical": [("show_labels", "Show prescription labels"), *CLINICAL_OVERLAYS.items(),
-                 ("show_logistic", "Show logistic regression fit"), ("stats_location", "Statistics position")],
+    "clinical": [("show_labels", "Show point labels"), *CLINICAL_OVERLAYS.items(),
+                 ("show_logistic", "Show logistic regression fit"),
+                 ("show_logistic_ci", "Show logistic regression 95% CI"),
+                 ("stats_location", "Statistics position")],
 }
 PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
@@ -4004,7 +4063,7 @@ def _render_plot_output(kind, data, display, settings, filename):
         export_image(dict(data, plot_settings=settings), filename, ppi=ppi)
         return
     options = dict(display)
-    for key in ("show_lq", "show_ci", "show_logistic", "show_labels", "show_summary"):
+    for key in ("show_lq", "show_ci", "show_logistic", "show_logistic_ci", "show_labels", "show_summary"):
         if key in settings:
             options[key] = settings[key]
     overlays = DISPERSION_OVERLAYS if kind == "dispersion" else CLINICAL_OVERLAYS
@@ -4645,8 +4704,9 @@ def configure_desktop_style(root):
               foreground=[("selected", "#007b74"), ("disabled", "#8994a4")])
 
 
-PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion prescription labels", "95% confidence intervals",
-                     "Logistic regression fit", "Clinical prescription labels", "Show clinical statistics")
+PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion point labels", "95% confidence intervals",
+                     "Logistic regression fit", "Logistic regression 95% CI", "Clinical point labels",
+                     "Show clinical statistics")
 
 
 def add_plot_view_options(menu):
@@ -4766,12 +4826,12 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     display_options = {}
     for label, var in [
         ("Show LQ EQD2", show_lq),
-        ("Prescription labels", show_labels),
+        ("Point labels", show_labels),
         ("95% confidence intervals", show_ci),
     ]:
         control = ttk.Checkbutton(options_bar, text=label, variable=var, command=redraw)
         control.pack(side="left", padx=5)
-        name = "Dispersion prescription labels" if var is show_labels else label
+        name = "Dispersion point labels" if var is show_labels else label
         display_options[name] = ("dispersion", var, control, redraw)
     ttk.Label(options_bar, text="Reference EQD2 (Gy)").pack(side="left", padx=(15, 3))
     reference_entry = ttk.Entry(options_bar, textvariable=reference_var, width=9)
@@ -4800,12 +4860,14 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
     clinical_canvas = FigureCanvasTkAgg(clinical_figure, master=clinical_plot)
     clinical_canvas.get_tk_widget().pack(fill="both", expand=True)
     show_logistic = tk.BooleanVar(value=True)
+    show_logistic_ci = tk.BooleanVar(value=False)
     clinical_labels = tk.BooleanVar(value=True)
     clinical_stats = tk.BooleanVar(value=False)
 
     def clinical_options():
         return {
             "show_logistic": show_logistic.get(),
+            "show_logistic_ci": show_logistic_ci.get(),
             "show_labels": clinical_labels.get(),
             "show_summary": clinical_stats.get(),
             "show_clinical_trend": False,
@@ -4821,10 +4883,16 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
                                        variable=show_logistic, command=redraw_clinical)
     logistic_control.pack(side="left", padx=(0, 8))
     display_options["Logistic regression fit"] = ("clinical", show_logistic, logistic_control, redraw_clinical)
-    labels_control = ttk.Checkbutton(clinical_controls, text="Prescription labels",
+    ci_control = ttk.Checkbutton(clinical_controls, text="Logistic regression 95% CI",
+                                 variable=show_logistic_ci, command=redraw_clinical)
+    ci_control.pack(side="left", padx=(0, 8))
+    display_options["Logistic regression 95% CI"] = (
+        "clinical", show_logistic_ci, ci_control, redraw_clinical,
+    )
+    labels_control = ttk.Checkbutton(clinical_controls, text="Point labels",
                                      variable=clinical_labels, command=redraw_clinical)
     labels_control.pack(side="left", padx=(0, 8))
-    display_options["Clinical prescription labels"] = (
+    display_options["Clinical point labels"] = (
         "clinical", clinical_labels, labels_control, redraw_clinical,
     )
     stats_control = ttk.Checkbutton(clinical_controls, text="Show statistics",
@@ -5257,7 +5325,10 @@ def open_analysis_window(parent, result, *, container=None, tabs=None, settings_
         clinical_text.delete("1.0", "end")
         clinical_text.insert("1.0", information)
         clinical_text.configure(state="disabled")
-        logistic_control.configure(state="normal" if clinical and clinical["logistic"] else "disabled")
+        logistic = clinical["logistic"] if clinical else None
+        logistic_control.configure(state="normal" if logistic else "disabled")
+        has_interval = logistic is not None and logistic.get("coefficient_covariance") is not None
+        ci_control.configure(state="normal" if has_interval else "disabled")
         refresh_robustness()
         refresh_simulation()
         redraw()

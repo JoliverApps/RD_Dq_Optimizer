@@ -634,9 +634,13 @@ def check_plot_presentation(app, detail):
          {"show_logistic": True, "show_summary": False}),
     ):
         defaults = app.plot_output_defaults(kind, data, dict(display, show_labels=True))
-        style = app._plot_output_style(dict(defaults, bold_title=False, bold_axis_labels=True), defaults)
+        style = app._plot_output_style(
+            dict(defaults, bold_title=False, bold_axis_labels=True, point_label_font="11.5"), defaults
+        )
         draw(fig, data, style=style, **display)
         ax = fig.axes[0]
+        labels = [text for text in ax.texts if text.get_gid() == "prescription-label"]
+        assert labels and all(text.get_fontsize() == 11.5 for text in labels)
         assert fig.texts[0].get_fontweight() == "normal"
         assert not fig.texts[0].get_visible()
         assert ax.xaxis.label.get_fontweight() == ax.yaxis.label.get_fontweight() == "bold"
@@ -1054,6 +1058,11 @@ def check_clinical_evaluation(app, folder):
     assert np.all((0 < predicted) & (predicted < 100))
     assert np.all(np.diff(predicted) > 0)
     np.testing.assert_allclose(predicted.mean(), 50, atol=1e-5)
+    lower, upper = app._logistic_control_interval(clinical["logistic"], beds)
+    assert np.all((lower >= 0) & (lower < predicted) & (predicted < upper) & (upper <= 100))
+    two_point_fit, _ = app._fit_control_logistic(np.array([100, 110]), np.array([25, 75]))
+    assert two_point_fit is not None
+    assert app._logistic_control_interval(two_point_fit, beds) is None
     for bed, pct, message in (
         ([100, 100, 100], [25, 50, 75], "distinct RD BED"),
         ([100, 110, 120], [90, 80, 70], "increasing"),
@@ -1085,6 +1094,7 @@ def check_clinical_evaluation(app, folder):
             expected = [
                 f"Mean LTC = {clinical['mean'][1]:.2f}%",
                 f"Mean RD EQD2 = {clinical['mean'][0]:.2f} Gy",
+                "LTC span = 100.00 pp",
                 f"RD EQD2 span = {clinical['rd_span']:.2f} Gy",
             ]
             if show_logistic:
@@ -1103,8 +1113,21 @@ def check_clinical_evaluation(app, folder):
     np.testing.assert_allclose(curve.get_ydata(), app._logistic_control_prediction(
         clinical["logistic"], curve.get_xdata() * clinical["logistic"]["bed_per_eqd2"]
     ))
+    for show_fit, show_band in ((False, True), (True, False), (True, True)):
+        style = dict(app.plot_output_defaults("clinical"), legend_location="center right")
+        app.draw_clinical_plot(fig, clinical, style=style,
+                               show_logistic=show_fit, show_logistic_ci=show_band)
+        ax = fig.axes[0]
+        bands = [artist for artist in ax.collections if artist.get_label() == "Logistic fit 95% CI"]
+        assert len(bands) == int(show_fit and show_band)
+        if bands:
+            x = bands[0].get_paths()[0].vertices[:, 0]
+            np.testing.assert_allclose([x.min(), x.max()], ax.get_xlim())
+            assert "Logistic fit 95% CI" in [text.get_text() for text in ax.get_legend().get_texts()]
     png = folder / "clinical.png"
-    app.export_clinical_plot(detail["clinical"], png, ppi=72, show_logistic=True)
+    defaults = app.plot_output_defaults("clinical", detail["clinical"])
+    settings = dict(defaults, ppi=72, show_logistic=True, show_logistic_ci=True, point_label_font=11.5)
+    app._render_plot_output("clinical", detail["clinical"], {}, settings, png)
     assert png.read_bytes().startswith(b"\x89PNG")
     cleared = [replace(p, local_control_pct=None) for p in rows]
     store.save_set("Observed", 2, cleared, set_id=set_id)
@@ -2389,7 +2412,7 @@ def run_checks(report_path, include_gui=True):
                 app.export_image(result, folder / ("profile" + extension), ppi=72)
             details = app.build_analysis({"name": "Prostate", "result": result})
             check_prescription_plot_labels(app, details)
-            passed("Prescription labels and clinical legend stay inside the plot without covering points")
+            passed("Point labels and clinical legend stay inside the plot without covering points")
             check_plot_presentation(app, details)
             passed("Plot typography, profile legend clearance, and Dq in the legend statistics")
             check_dispersion_overlays(app, details)

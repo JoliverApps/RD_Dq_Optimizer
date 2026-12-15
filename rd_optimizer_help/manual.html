@@ -154,7 +154,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <h3 id="dispersion">EQD2 dispersion</h3>
   <p>Open <strong>Results → EQD2 dispersion</strong> and use <strong>Optimized set</strong> to choose
     the set shown. The horizontal axis gives dose per fraction, and the vertical axis gives EQD2.
-    Toggle <strong>Show LQ EQD2</strong>, <strong>Prescription labels</strong>, and
+    Toggle <strong>Show LQ EQD2</strong>, <strong>Point labels</strong>, and
     <strong>95% confidence intervals</strong> for the model means as needed. To override the comparison
     line, enter a positive <strong>Reference EQD2 (Gy)</strong> and click <strong>Apply</strong>.
     Clear the field and click <strong>Apply</strong> to hide the line.</p>
@@ -184,7 +184,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       the fitted linear trend and R².</li>
     <li>Open <strong>Plot</strong> within <strong>Clinical evaluation</strong>. Each included row with
       an outcome contributes a point at its fitted RD EQD2 and observed local control. Select
-      <strong>Show statistics</strong> for mean LTC, mean RD EQD2, and the RD EQD2 span.
+      <strong>Show statistics</strong> for mean LTC, mean RD EQD2, and both spans. The LTC span
+      is expressed in percentage points (pp).
       With <strong>Logistic regression fit</strong> also selected, the box includes BED<sub>50</sub>
       and γ<sub>50</sub> when estimable. All included prescriptions contribute to D<sub>q</sub>
       through dose and fraction count.</li>
@@ -194,8 +195,9 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     its spans separately.</p>
   <p><strong>Logistic regression fit</strong> shows the fitted control probability across the full
     displayed RD EQD2 range. The fit uses RD BED and gives each prescription equal weight, including
-    observations at 0% or 100%. Open <strong>Analysis</strong> for BED<sub>50</sub>,
-    EQD2<sub>50</sub>, and the slope parameter γ<sub>50</sub>. A midpoint outside the observed
+    observations at 0% or 100%. Select <strong>Logistic regression 95% CI</strong> to shade the
+    pointwise confidence interval for the fitted mean when estimable. Open <strong>Analysis</strong>
+    for BED<sub>50</sub>, EQD2<sub>50</sub>, and the slope parameter γ<sub>50</sub>. A midpoint outside the observed
     dose range is marked as extrapolated. For a time-specific fit, enter outcomes assessed at the
     same follow-up time. The prostate preset includes extended follow-up outcomes.</p>
   <p class="related">See <a href="#save-plots">how to save the clinical figure</a> or
@@ -245,12 +247,13 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Use <strong>Output</strong> for file type, size, resolution, and cropping.
       Use <strong>Titles &amp; axes</strong>, <strong>Typography</strong>, and
       <strong>Appearance</strong> for text, limits, fonts, legend, grid, and styling.
+      Set <strong>Point labels font size (pt)</strong> under <strong>Typography</strong>.
       Leave axis limits blank for automatic scaling. Review the live preview as you edit.</li>
     <li>Use <strong>Plot-specific</strong> for figure overlays. The profile controls objective
       curves, minima, and bounds. Dispersion controls RD and LQ trends, means, reference line,
       RD SD band, and trend equations. Clinical controls the observed mean, linear fit, cluster,
-      and logistic regression fit. The dispersion and clinical plots each have their own
-      <strong>Statistics position</strong> under <strong>Plot-specific</strong>.</li>
+      logistic regression fit, and its 95% confidence band. The dispersion and clinical plots each
+      have their own <strong>Statistics position</strong> under <strong>Plot-specific</strong>.</li>
     <li>Click <strong>Save plot…</strong> to choose the output file, or <strong>Print plot…</strong>
       to open the system print dialog. Linux printing uses GTK 3 and Cairo.</li>
   </ol>
