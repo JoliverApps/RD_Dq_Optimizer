@@ -1558,7 +1558,7 @@ def draw_range_plot(ax, result):
     minimum_handle = bounds_handle = None
     summaries = []
     minima = []
-    minimum_label = {"sse": "Min Sum Sq. Deviations", "sd": "Min SD", "range": "Min EQD2 range"}[method]
+    minimum_label = {"sse": "Min. SSE", "sd": "Min SD", "range": "Min EQD2 range"}[method]
     objective_unit = r"Gy$^2$" if method == "sse" else "Gy"
     for pos, dataset in enumerate(datasets):
         r = dataset["result"]

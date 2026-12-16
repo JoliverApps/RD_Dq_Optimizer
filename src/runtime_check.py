@@ -601,7 +601,7 @@ def check_plot_presentation(app, detail):
         assert lines[0] == f"{curve['name']}:"
         assert lines[1] == rf"$\alpha/\beta$: {result['signed_ab']:g} Gy"
         assert lines[2] == f"$D_q$: {result['q'][minimum]:.4f} Gy"
-        assert lines[3] == f"Min Sum Sq. Deviations: {result['sse'][minimum]:.3f} Gy$^2$"
+        assert lines[3] == f"Min. SSE: {result['sse'][minimum]:.3f} Gy$^2$"
         assert lines[4].startswith(f"Profile bounds ({result['bound_pct']:g}%): ")
 
     app.draw_range_plot(ax, {
