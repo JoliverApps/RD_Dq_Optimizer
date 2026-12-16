@@ -609,10 +609,10 @@ def check_plot_presentation(app, detail):
     })
     assert ax.get_legend() is None and len(ax.texts) == 1
     original_limits = ax.get_ylim()
-    for location in app.PLOT_POSITIONS:
+    for location in app.PLOT_POSITION_CHOICES:
         app.draw_range_plot(ax, {
             "sets": curves, "method": "sse",
-            "plot_settings": {"legend_location": location, "legend_font": 17},
+            "plot_settings": {"legend_location": location, "stats_location": "best", "legend_font": 17},
         })
         fig.canvas.draw()
         legend = ax.get_legend().get_window_extent(fig.canvas.get_renderer())
@@ -696,7 +696,7 @@ def check_plot_presentation(app, detail):
             assert fig.axes[0].get_legend() is None
             assert fig.axes[0].get_ylim()[0] > lower_with_legend
         fig.set_size_inches(6, 4.5)
-        for position in app.PLOT_POSITIONS:
+        for position in app.PLOT_POSITION_CHOICES:
             draw(fig, data, style=dict(style, legend_location=position, show_summary=False),
                  **{**display, "show_summary": False, "show_labels": False})
             fig.canvas.draw()
@@ -1941,6 +1941,15 @@ def check_gui(app, db_path, result):
                 assert not save_path.exists()
                 location = output_field(output, "Statistics position")
                 assert location.get() == "Top left"
+                legend_location = output_field(output, "Legend position")
+                location.set("Bottom right")
+                assert legend_location.get() == "Top left"
+                legend_location.set("Bottom right")
+                assert location.get() == "Top left"
+                legend_location.set("Best")
+                location.set("Best")
+                assert legend_location.get() == location.get() == "Best"
+                legend_location.set("Bottom right")
                 location.set("Bottom center")
                 assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
                 assert float(output_field(output, "Width (in)").get()) == 7
@@ -2068,7 +2077,7 @@ def check_gui(app, db_path, result):
                 assert output_field(output, "Statistics position").get() == "Top right"
                 for label in ("Legend position", "Statistics position"):
                     assert tuple(output_field(output, label).cget("values")) == (
-                        "Top left", "Top center", "Top right", "Center left", "Center", "Center right",
+                        "Best", "Top left", "Top center", "Top right", "Center left", "Center", "Center right",
                         "Bottom left", "Bottom center", "Bottom right",
                     )
                 button("Cancel", output).invoke()
@@ -2489,7 +2498,10 @@ def run_checks(report_path, include_gui=True):
             app._save_plot_preferences(position_preferences, "clinical", {"stats_location": "best"})
             defaults = app.plot_output_defaults("clinical")
             saved = app._plot_preferences(position_preferences)["clinical"]
-            assert app._plot_output_style({**defaults, **saved}, defaults)["stats_location"] == "upper left"
+            assert app._plot_output_style({**defaults, **saved}, defaults)["stats_location"] == "best"
+            swapped = app._standardize_plot_preferences(position_preferences, {"legend_location": "Top right"})
+            assert swapped["dispersion"]["stats_location"] == "lower right"
+            assert swapped["clinical"]["stats_location"] == "best"
             updated = app._standardize_plot_preferences(
                 position_preferences, {"show_summary": True, "stats_location": "Bottom center",
                                        "legend_location": "Center"}

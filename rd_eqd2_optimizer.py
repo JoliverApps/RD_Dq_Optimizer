@@ -719,6 +719,23 @@ PLOT_POSITIONS = {
     "center left": "Center left", "center": "Center", "center right": "Center right",
     "lower left": "Bottom left", "lower center": "Bottom center", "lower right": "Bottom right",
 }
+PLOT_POSITION_CHOICES = {"best": "Best", **PLOT_POSITIONS}
+PLOT_POSITION_KEYS = ("legend_location", "stats_location")
+
+
+def _plot_position(value):
+    position = str(value).strip().lower()
+    return next((name for name, label in PLOT_POSITION_CHOICES.items()
+                 if label.lower() == position), position)
+
+
+def _set_plot_position(positions, key, value):
+    """Move the other annotation to the vacated position on a fixed-position collision."""
+    other = "stats_location" if key == "legend_location" else "legend_location"
+    target = _plot_position(value)
+    if target in PLOT_POSITIONS and target == _plot_position(positions[other]):
+        positions[other] = positions[key]
+    positions[key] = value
 
 # These are presentation settings only: no influence on RD or optimization.
 # Blank titles and labels mean automatic RD-specific text for the chosen method.
@@ -826,13 +843,9 @@ def normalized_plot_settings(values=None):
     if cfg["line_style"] not in ("Default", *PLOT_LINE_STYLES):
         raise ValueError("Invalid data line style.")
     for key, label in (("legend_location", "legend"), ("stats_location", "statistics")):
-        position = str(cfg[key]).strip().lower()
         # Accept both the current display names and saved Matplotlib positions.
-        if position == "best":
-            position = DEFAULT_PLOT_SETTINGS[key]
-        position = next((name for name, title in PLOT_POSITIONS.items()
-                         if title.lower() == position), position)
-        if position not in PLOT_POSITIONS:
+        position = _plot_position(cfg[key])
+        if position not in PLOT_POSITION_CHOICES:
             raise ValueError(f"Invalid {label} location.")
         cfg[key] = position
     for key in ("curve_color", "bounds_color"):
@@ -3477,6 +3490,7 @@ def draw_dispersion_plot(fig, a, show_lq=True, show_labels=True, show_ci=True, r
         extent = _plot_y_extent(y_ranges)
         legend = _place_plot_legend(
             ax, ((d.min(), d.max()), extent), style, observations=observations,
+            stats_location=style.get("stats_location") if show_summary else None,
             handles=[by_label[label] for label in order if label in by_label],
         )
         if extent[0] >= 0 and style["y_min"] == "":
@@ -3537,7 +3551,7 @@ def _place_plot_stats(ax, content, observations, legend, style):
         place(location)
         box = text.get_window_extent(renderer).padded(renderer.points_to_pixels(2))
         return (legend_box is not None and box.overlaps(legend_box),
-                sum(box.overlaps(marker) for marker in markers), location != preferred)
+                location != preferred, sum(box.overlaps(marker) for marker in markers))
 
     font_size = text.get_fontsize()
     for scale in (1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5):
@@ -3562,7 +3576,7 @@ def _hide_negative_ticks(ax):
         ax.yaxis.set_major_locator(FixedLocator(ticks[ticks >= 0]))
 
 
-def _place_plot_legend(ax, extent, style, *, observations, handles=None):
+def _place_plot_legend(ax, extent, style, *, observations, handles=None, stats_location=None):
     """Reserve space if needed to keep the legend clear of the observations."""
     from matplotlib.transforms import Bbox, TransformedBbox
 
@@ -3570,6 +3584,17 @@ def _place_plot_legend(ax, extent, style, *, observations, handles=None):
     bounds = ax.get_window_extent(renderer)
     limits = (ax.get_xlim(), ax.get_ylim())
     location = style["legend_location"]
+    if location == "best":
+        edges = ((1, 0, "lower center"), (1, 1, "upper center"),
+                 (0, 0, "center left"), (0, 1, "center right"))
+
+        def free_space(candidate):
+            axis, end, anchor = candidate
+            low, high = limits[axis]
+            gap = high - extent[axis][end] if end else extent[axis][end] - low
+            return (anchor != stats_location, gap / (high - low))
+
+        location = max(edges, key=free_space)[2]
     horizontal = location in ("center left", "center right")
     at_end = location.startswith("upper") or location in ("center", "center right")
     axis = 0 if horizontal else 1
@@ -3698,7 +3723,10 @@ def draw_clinical_plot(
     _apply_analysis_plot_style(fig, ax, style)
     legend = None
     if style["show_legend"]:
-        legend = _place_plot_legend(ax, (x_extent, extent), style, observations=clinical["points"])
+        legend = _place_plot_legend(
+            ax, (x_extent, extent), style, observations=clinical["points"],
+            stats_location=style.get("stats_location") if show_summary else None,
+        )
     if fit is not None and ax.get_xlim() != x_limits:
         fit_grid = np.linspace(*ax.get_xlim(), 160)
         fit_bed = fit_grid * fit["bed_per_eqd2"]
@@ -3973,8 +4001,8 @@ PLOT_OUTPUT_CHOICES = {
     "format": tuple(IMAGE_FORMATS), "font_family": PLOT_FONTS,
     "line_style": tuple(PLOT_LINE_STYLE_LABELS.values()),
     "grid_style": tuple(PLOT_LINE_STYLE_LABELS[style] for style in PLOT_LINE_STYLES),
-    "legend_location": tuple(PLOT_POSITIONS.values()),
-    "stats_location": tuple(PLOT_POSITIONS.values()),
+    "legend_location": tuple(PLOT_POSITION_CHOICES.values()),
+    "stats_location": tuple(PLOT_POSITION_CHOICES.values()),
 }
 STANDARD_PLOT_ACTION = "Standardize plots…"
 
@@ -3982,8 +4010,8 @@ STANDARD_PLOT_ACTION = "Standardize plots…"
 def _plot_field_text(key, value):
     if key in ("line_style", "grid_style"):
         return PLOT_LINE_STYLE_LABELS[value]
-    if key in ("legend_location", "stats_location"):
-        return PLOT_POSITIONS[value]
+    if key in PLOT_POSITION_KEYS:
+        return PLOT_POSITION_CHOICES[value]
     return value
 
 
@@ -4016,14 +4044,23 @@ def _standardize_plot_preferences(path, fields):
     if not changes:
         return
     preferences = _plot_preferences(path)
+    position_changes = changes.keys() & PLOT_POSITION_KEYS
     for kind, label in PLOT_NAMES.items():
         defaults = plot_output_defaults(kind)
         saved = preferences.get(kind, {})
+        settings = {**defaults, **saved}
+        plot_changes = dict(changes)
+        if len(position_changes) == 1:
+            key = next(iter(position_changes))
+            positions = {name: settings[name] for name in PLOT_POSITION_KEYS}
+            _set_plot_position(positions, key, changes[key])
+            plot_changes.update({name: value for name, value in positions.items()
+                                 if value != settings[name]})
         try:
-            validated = _plot_output_style({**defaults, **saved, **changes}, defaults)
+            validated = _plot_output_style({**settings, **plot_changes}, defaults)
         except (ValueError, TypeError) as exc:
             raise ValueError(f"{label}: {exc}") from exc
-        preferences[kind] = {**saved, **{key: validated[key] for key in changes}}
+        preferences[kind] = {**saved, **{key: validated[key] for key in plot_changes}}
     _write_plot_preferences(path, preferences)
     return preferences
 
@@ -4032,6 +4069,24 @@ def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), print
     import tkinter as tk
     from tkinter import ttk
 
+    positions = {key: variables[key].get() for key in PLOT_POSITION_KEYS}
+
+    def position_changed(key):
+        _set_plot_position(positions, key, variables[key].get())
+        for name, value in positions.items():
+            if variables[name].get() != value:
+                variables[name].set(value)
+
+    traces = {key: variables[key].trace_add(
+        "write", lambda *_args, key=key: position_changed(key)
+    ) for key in positions}
+
+    def release_position_traces(event):
+        if event.widget is notebook:
+            for key, trace in traces.items():
+                variables[key].trace_remove("write", trace)
+
+    notebook.bind("<Destroy>", release_position_traces, add="+")
     groups = PLOT_OUTPUT_GROUPS if kind is None else {
         **PLOT_OUTPUT_GROUPS, "Plot-specific": PLOT_SPECIFIC_FIELDS[kind],
     }
@@ -4081,7 +4136,8 @@ def standardize_plots_dialog(parent, settings_path):
     wrapper = ttk.Frame(dialog, padding=12)
     wrapper.pack(fill="both", expand=True)
     ttk.Label(wrapper, wraplength=450, text=(
-        "Apply filled fields to all three plot types. Leave any field blank to keep each plot’s value."
+        "Apply filled fields to all three plot types. Blank fields keep their current values "
+        "unless the legend and statistics swap positions."
     )).pack(anchor="w", pady=(0, 10))
     notebook = ttk.Notebook(wrapper)
     notebook.pack(fill="both", expand=True)
