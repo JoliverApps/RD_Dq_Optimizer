@@ -36,7 +36,8 @@ SIMULATION_BOUND_KEYS = (
     "min_total_dose_Gy", "max_total_dose_Gy", "min_fraction_count", "max_fraction_count",
 )
 MONTE_CARLO_TEST = "Monte Carlo"
-RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness", "p-value test")
+RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness")
+P_VALUE_TAB = "p-value test"
 
 # Symbolic signed-RD reconstruction and cumulative-hazard ratio.
 AB = sp.symbols("alpha_over_beta", positive=True, real=True)
@@ -4835,8 +4836,62 @@ def sync_plot_view_options(menu, alternatives, active):
                             state="normal" if kind == active and not widget.instate(["disabled"]) else "disabled")
 
 
+def _simulation_bounds_editor(parent, selection, overrides, changed):
+    import tkinter as tk
+    from tkinter import ttk
+
+    panel = ttk.LabelFrame(parent, text="Monte Carlo sampling bounds", padding=6)
+    for column, label in enumerate(("Minimum", "Maximum"), start=1):
+        ttk.Label(panel, text=label).grid(row=1, column=column, sticky="w")
+    fields = {key: tk.StringVar(panel) for key in SIMULATION_BOUND_KEYS}
+    for row, label, keys in (
+        (2, "Total dose D (Gy)", SIMULATION_BOUND_KEYS[:2]),
+        (3, "Fraction count n", SIMULATION_BOUND_KEYS[2:]),
+    ):
+        ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6))
+        for column, key in enumerate(keys, start=1):
+            entry = ttk.Entry(panel, textvariable=fields[key], width=8)
+            _validate_numeric_entry(entry, integer=row == 3)
+            entry.grid(row=row, column=column, sticky="ew", padx=(0, 3), pady=2)
+
+    refreshing = False
+
+    def refresh(*_args):
+        nonlocal refreshing
+        key, schedules = selection()
+        bounds = _prescription_set_bounds(schedules) | overrides.get(key, {})
+        refreshing = True
+        try:
+            for field, variable in fields.items():
+                value = str(bounds.get(field, ""))
+                if variable.get() != value:
+                    variable.set(value)
+        finally:
+            refreshing = False
+
+    def update_field(field):
+        if not refreshing:
+            key, _ = selection()
+            overrides.setdefault(key, {})[field] = fields[field].get()
+            changed.set(changed.get() + 1)
+
+    def reset():
+        key, _ = selection()
+        overrides.pop(key, None)
+        changed.set(changed.get() + 1)
+
+    reset_button = ttk.Button(panel, text="Set to prescription set bounds", command=reset)
+    reset_button.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+    for field, variable in fields.items():
+        variable.trace_add("write", lambda *_args, field=field: update_field(field))
+    subscription = changed.trace_add("write", refresh)
+    panel.bind("<Destroy>", lambda _event: changed.trace_remove("write", subscription))
+    return panel, refresh
+
+
 def open_analysis_window(
-    parent, result, *, container=None, tabs=None, settings_path=None, simulation_bounds_for=None,
+    parent, result, *, container=None, tabs=None, simulation_container=None, settings_path=None,
+    simulation_bound_overrides=None, simulation_bounds_changed=None,
 ):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
@@ -4888,11 +4943,13 @@ def open_analysis_window(
     plot_page = ttk.Frame(tabs)
     clinical_page = ttk.Frame(tabs, padding=6)
     robust_page = ttk.Frame(tabs, padding=6)
-    simulation_page = ttk.Frame(tabs, padding=12)
-    for page, label in zip(
-        (plot_page, clinical_page, robust_page, simulation_page), RESULT_ANALYSIS_TABS, strict=True
-    ):
+    for page, label in zip((plot_page, clinical_page, robust_page), RESULT_ANALYSIS_TABS, strict=True):
         tabs.add(page, text=label)
+    simulation_page = ttk.Frame(tabs if simulation_container is None else simulation_container, padding=12)
+    if simulation_container is None:
+        tabs.add(simulation_page, text=P_VALUE_TAB)
+    else:
+        simulation_page.pack(fill="both", expand=True)
     dispersion_tabs = ttk.Notebook(plot_page)
     dispersion_tabs.pack(fill="both", expand=True)
     dispersion_plot = ttk.Frame(dispersion_tabs)
@@ -5150,22 +5207,46 @@ def open_analysis_window(
         _validate_numeric_entry(entry, integer=True)
         entry.pack(side="left", padx=(7, 15))
 
-    simulation_controls = ttk.Frame(simulation_page)
-    simulation_controls.pack(fill="x", pady=(0, 8))
+    simulation_view, simulation_body, simulation_canvas = _vertical_scroll_panel(simulation_page)
+    simulation_view.pack(fill="both", expand=True)
+    simulation_body.columnconfigure(0, weight=1)
+    simulation_controls = ttk.Frame(simulation_body)
+    simulation_controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
     simulation_samples = tk.StringVar(value=str(DEFAULT_SIMULATION_SETS))
     simulation_seed = tk.StringVar(value=str(DEFAULT_SIMULATION_SEED))
     simulation_full = tk.BooleanVar(value=False)
     integer_test_entry(simulation_controls, "Total sets (M)", simulation_samples)
     integer_test_entry(simulation_controls, "Seed", simulation_seed)
-    ttk.Checkbutton(simulation_page, text="Fit all generated sets for SD export",
-                    variable=simulation_full).pack(anchor="w", pady=(0, 8))
+    ttk.Checkbutton(simulation_body, text="Fit all generated sets for SD export",
+                    variable=simulation_full).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+    if simulation_bound_overrides is None:
+        simulation_bound_overrides = {}
+    if simulation_bounds_changed is None:
+        simulation_bounds_changed = tk.IntVar(simulation_page)
+
+    def sampling_selection(dataset):
+        set_id = dataset.get("id")
+        return str(selector.current() if set_id is None else set_id), dataset["result"]["schedules"]
+
+    sampling_panel, refresh_sampling_fields = _simulation_bounds_editor(
+        simulation_body, lambda: sampling_selection(datasets[selector.current()]),
+        simulation_bound_overrides, simulation_bounds_changed,
+    )
+    sampling_panel.grid(row=2, column=1, sticky="ne")
+    simulation_results = ttk.LabelFrame(simulation_body, text="Monte Carlo results", padding=8)
+    simulation_results.grid(row=2, column=0, sticky="new", padx=(0, 12))
     simulation_note = tk.StringVar()
-    ttk.Label(simulation_page, textvariable=simulation_note, justify="left",
-              wraplength=650).pack(anchor="w")
+    simulation_readout = ttk.Label(simulation_results, textvariable=simulation_note,
+                                  justify="left", width=1, wraplength=650)
+    simulation_readout.pack(fill="x")
+    simulation_readout.bind("<Configure>", lambda event: simulation_readout.configure(
+        wraplength=max(1, event.width)
+    ))
 
     def sampling_options(dataset):
+        key, schedules = sampling_selection(dataset)
         return {"samples": int(simulation_samples.get()), "seed": int(simulation_seed.get()),
-                "bounds": simulation_bounds_for(dataset) if simulation_bounds_for is not None else None,
+                "bounds": _prescription_set_bounds(schedules) | simulation_bound_overrides.get(key, {}),
                 "full_distribution": simulation_full.get()}
 
     def refresh_simulation():
@@ -5173,8 +5254,6 @@ def open_analysis_window(
         if result is None:
             simulation_note.set(
                 "Monte Carlo draws total doses and fraction counts independently. M includes the observed set."
-                + (" Sampling bounds are editable in Optimization settings."
-                   if simulation_bounds_for is not None else "")
             )
             return
         lines = [
@@ -5209,6 +5288,8 @@ def open_analysis_window(
             messagebox.showerror(MONTE_CARLO_TEST, str(exc), parent=window)
 
     ttk.Button(simulation_controls, text="Run simulation", command=calculate_simulation).pack(side="left")
+    _bind_vertical_scroll(simulation_canvas, simulation_canvas)
+    simulation_page.bind("<Map>", lambda _event: refresh_simulation())
     def refresh_robustness():
         detail = current()
         lower, upper = detail["bounds"]
@@ -5336,14 +5417,12 @@ def open_analysis_window(
             values=("CSV", "Excel", "TSV", "JSON", "LaTeX"),
             width=25,
         ).grid(row=0, column=1, padx=10)
-        ttk.Label(body, text="Export scope").grid(row=1, column=0, sticky="w", pady=5)
-        ttk.Combobox(
-            body,
-            textvariable=scope,
-            state="readonly",
-            values=("Current set", "All optimized sets"),
-            width=25,
-        ).grid(row=1, column=1, padx=10)
+        if len(datasets) > 1:
+            ttk.Label(body, text="Export scope").grid(row=1, column=0, sticky="w", pady=5)
+            ttk.Combobox(
+                body, textvariable=scope, state="readonly",
+                values=("Current set", "All optimized sets"), width=25,
+            ).grid(row=1, column=1, padx=10)
         ttk.Checkbutton(
             body, text="Include optimization grid", variable=with_grid
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=5)
@@ -5449,6 +5528,7 @@ def open_analysis_window(
         has_interval = logistic is not None and logistic.get("coefficient_covariance") is not None
         ci_control.configure(state="normal" if has_interval else "disabled")
         refresh_robustness()
+        refresh_sampling_fields()
         refresh_simulation()
         redraw()
         redraw_clinical()
@@ -5605,30 +5685,6 @@ def launch_gui(db_path=None):
     tolerance_entry = ttk.Entry(controls, textvariable=var_bound_pct)
     _validate_numeric_entry(tolerance_entry)
     tolerance_entry.grid(row=9, column=0, sticky="ew")
-    sampling_panel = ttk.LabelFrame(controls, text="Monte Carlo sampling bounds", padding=6)
-    sampling_panel.grid(row=10, column=0, sticky="ew", pady=(10, 0))
-    sampling_set_name = tk.StringVar()
-    ttk.Label(sampling_panel, textvariable=sampling_set_name, wraplength=205).grid(
-        row=0, column=0, columnspan=3, sticky="w", pady=(0, 4),
-    )
-    for column, label in enumerate(("Minimum", "Maximum"), start=1):
-        ttk.Label(sampling_panel, text=label).grid(row=1, column=column, sticky="w")
-        sampling_panel.columnconfigure(column, weight=1)
-    sampling_fields = {key: tk.StringVar() for key in SIMULATION_BOUND_KEYS}
-    sampling_entries = []
-    for row, label, keys in (
-        (2, "Total dose (Gy)", SIMULATION_BOUND_KEYS[:2]),
-        (3, "Fractions (n)", SIMULATION_BOUND_KEYS[2:]),
-    ):
-        ttk.Label(sampling_panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6))
-        for column, key in enumerate(keys, start=1):
-            entry = ttk.Entry(sampling_panel, textvariable=sampling_fields[key], width=8)
-            _validate_numeric_entry(entry, integer=row == 3)
-            entry.grid(row=row, column=column, sticky="ew", padx=(0, 3), pady=2)
-            sampling_entries.append(entry)
-    sampling_reset = ttk.Button(sampling_panel, text="Set to prescription set bounds",
-                                command=lambda: reset_simulation_bounds())
-    sampling_reset.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
     controls.columnconfigure(0, weight=1)
     _bind_vertical_scroll(settings_canvas, settings_canvas)
     _bind_vertical_scroll(controls, settings_canvas)
@@ -5652,14 +5708,6 @@ def launch_gui(db_path=None):
         )
     for column in (0, 1):
         management_actions.columnconfigure(column, weight=1, uniform="set_actions")
-    set_actions = ttk.Frame(setbox)
-    set_actions.pack(fill="x", pady=(0, 8))
-    for column, (label, selected) in enumerate((("Select all", True), ("Clear all", False))):
-        ttk.Button(set_actions, text=label, width=11,
-                   command=lambda value=selected: set_all_checks(value)).grid(
-                       row=0, column=column, sticky="ew", padx=3
-                   )
-        set_actions.columnconfigure(column, weight=1, uniform="set_selection")
     check_frame = ttk.Frame(setbox)
     check_frame.pack(fill="both", expand=True)
     selection_canvas = tk.Canvas(check_frame, width=250, height=180, highlightthickness=0,
@@ -5692,9 +5740,9 @@ def launch_gui(db_path=None):
     )
     tab_views = {}
     dataset_cache = {}
-    enabled_vars = {}
     set_labels = {}
     selections = PrescriptionsSelection()
+    simulation_bounds_changed = tk.IntVar(root)
     syncing_tabs = False
     result_holder = {"result": None, "analysis_window": None}
 
@@ -5709,6 +5757,8 @@ def launch_gui(db_path=None):
     ) if event.widget is root else None)
     results_area = ttk.Frame(workspace_tabs, padding=8)
     workspace_tabs.add(results_area, text="Results")
+    simulation_area = ttk.Frame(workspace_tabs)
+    workspace_tabs.add(simulation_area, text=P_VALUE_TAB, state="disabled")
     result_toolbar = ttk.Frame(results_area)
     result_toolbar.pack(fill="x", pady=(0, 6))
     ttk.Label(result_toolbar, text="Results", font=("TkDefaultFont", 11, "bold")).pack(side="left")
@@ -5783,7 +5833,7 @@ def launch_gui(db_path=None):
                 if str(widget) in result_tabs.tabs():
                     result_tabs.forget(widget)
                 widget.destroy()
-        for child in analysis_controls.winfo_children():
+        for child in (*analysis_controls.winfo_children(), *simulation_area.winfo_children()):
             child.destroy()
         result_holder.pop("embedded_analysis", None)
 
@@ -5797,8 +5847,8 @@ def launch_gui(db_path=None):
         fig.subplots_adjust(left=0.03, right=0.97, top=0.95, bottom=0.05)
 
     def can_run():
-        checked = [dataset_cache[key] for key, var in enabled_vars.items() if var.get()]
-        return bool(checked) and all(len(selections.selected_rows(record)) >= 2 for record in checked)
+        record = dataset_cache.get(focused.get())
+        return record is not None and len(selections.selected_rows(record)) >= 2
 
     def sync_action_states(_event=None):
         run_state = "normal" if can_run() else "disabled"
@@ -5809,6 +5859,7 @@ def launch_gui(db_path=None):
         analysis_menu.entryconfigure("Analysis…", state=analysis_state)
         file_menu.entryconfigure("Export results…", state=analysis_state)
         file_menu.entryconfigure("Export complete report…", state=analysis_state)
+        view_menu.entryconfigure(P_VALUE_TAB, state=analysis_state)
         export_button.configure(state=analysis_state)
         view = result_holder.get("embedded_analysis")
         plot_ready = analysis_state == "normal" and workspace_tabs.select() == str(results_area) and (
@@ -5831,6 +5882,9 @@ def launch_gui(db_path=None):
 
     def invalidate_result(*_args):
         clear_analysis_tabs()
+        if workspace_tabs.select() == str(simulation_area):
+            workspace_tabs.select(results_area)
+        workspace_tabs.tab(simulation_area, state="disabled")
         for label in RESULT_ANALYSIS_TABS:
             page = ttk.Frame(result_tabs)
             result_tabs.add(page, text=label, state="disabled")
@@ -5854,39 +5908,6 @@ def launch_gui(db_path=None):
 
     def method_changed(_event=None):
         invalidate_result()
-
-    refreshing_sampling_fields = False
-
-    def effective_sampling_bounds(key, schedules):
-        return _prescription_set_bounds(schedules) | selections.simulation_bound_overrides.get(key, {})
-
-    def analysis_sampling_bounds(dataset):
-        return effective_sampling_bounds(str(dataset["id"]), dataset["result"]["schedules"])
-
-    def refresh_simulation_bounds():
-        nonlocal refreshing_sampling_fields
-        key = focused.get()
-        record = dataset_cache.get(key)
-        schedules = selections.selected_rows(record) if record is not None else []
-        bounds = effective_sampling_bounds(key, schedules) if schedules else {}
-        sampling_set_name.set(record["name"] if record is not None else "Select a prescription set.")
-        refreshing_sampling_fields = True
-        try:
-            for field, variable in sampling_fields.items():
-                variable.set(str(bounds.get(field, "")))
-        finally:
-            refreshing_sampling_fields = False
-        for widget in (*sampling_entries, sampling_reset):
-            widget.configure(state="normal" if schedules else "disabled")
-
-    def sampling_field_changed(field):
-        key = focused.get()
-        if not refreshing_sampling_fields and key in dataset_cache:
-            selections.simulation_bound_overrides.setdefault(key, {})[field] = sampling_fields[field].get()
-
-    def reset_simulation_bounds():
-        selections.simulation_bound_overrides.pop(focused.get(), None)
-        refresh_simulation_bounds()
 
     def refresh_set_label(key):
         full = dataset_cache[key]
@@ -5934,20 +5955,6 @@ def launch_gui(db_path=None):
             f"{sum(p.local_control_pct is not None for p in full['prescriptions'])} observed outcomes"
         )
         refresh_set_label(key)
-        if key == focused.get():
-            refresh_simulation_bounds()
-
-    def view_set(set_id):
-        key = str(set_id)
-        if key in tab_views:
-            focused.set(key)
-            if prescription_tabs.select() != str(tab_views[key]["frame"]):
-                prescription_tabs.select(tab_views[key]["frame"])
-
-    def prescription_tab_changed(_event=None):
-        selected = prescription_tabs.select()
-        key = next((key for key, view in tab_views.items() if str(view["frame"]) == selected), "")
-        focused.set(key)
 
     def alpha_beta_changed(key):
         if syncing_tabs or key not in dataset_cache or key not in tab_views:
@@ -6068,38 +6075,30 @@ def launch_gui(db_path=None):
         prescription_tabs.add(frame, text=dataset_cache[key]["name"])
         refresh_prescriptions(key)
 
-    def sync_prescription_tabs(prefer_id=None, refresh=False):
+    def sync_prescription_tab():
         nonlocal syncing_tabs
-        selected_keys = [key for key, var in enabled_vars.items() if var.get()]
-        old_focus = focused.get()
+        key = focused.get()
         syncing_tabs = True
         try:
-            for key in list(tab_views):
-                if key not in selected_keys:
-                    frame = tab_views.pop(key)["frame"]
+            for previous in list(tab_views):
+                if previous != key or key not in dataset_cache:
+                    frame = tab_views.pop(previous)["frame"]
                     prescription_tabs.forget(frame)
                     frame.destroy()
-            for index, key in enumerate(selected_keys):
+            if key in dataset_cache:
                 if key not in tab_views:
                     create_set_tab(key)
-                elif refresh:
+                else:
                     tab_views[key]["ab"].set(selections.alpha_beta_text[key])
                     refresh_prescriptions(key)
                 prescription_tabs.tab(tab_views[key]["frame"], text=dataset_cache[key]["name"])
-                prescription_tabs.insert(index, tab_views[key]["frame"])
-            if selected_keys:
                 empty_prescriptions.pack_forget()
                 prescription_tabs.pack(fill="both", expand=True)
-                preferred = str(prefer_id) if prefer_id is not None else old_focus
-                view_set(preferred if preferred in selected_keys else selected_keys[0])
             else:
-                focused.set("")
                 prescription_tabs.pack_forget()
                 empty_prescriptions.pack(anchor="w", padx=6, pady=12)
         finally:
             syncing_tabs = False
-
-    prescription_tabs.bind("<<NotebookTabChanged>>", prescription_tab_changed)
 
     def export_set():
         key = focused.get()
@@ -6145,18 +6144,14 @@ def launch_gui(db_path=None):
         ttk.Button(body, text="Export…", command=export).grid(row=1, column=1, pady=(12, 0))
         add_dialog_menu(dialog, (("Export…", export), ("Cancel", dialog.destroy)))
 
-    def set_enabled_changed(key):
-        sync_prescription_tabs(prefer_id=key if enabled_vars[key].get() else None)
-        invalidate_result()
-
-    def set_all_checks(value):
-        for var in enabled_vars.values():
-            var.set(value)
-        sync_prescription_tabs()
+    def selected_set_changed():
+        if focused.get() in tab_views:
+            return
+        sync_prescription_tab()
         invalidate_result()
 
     def reveal_set(event):
-        """Keep a checkbox visible when navigating long lists with the keyboard."""
+        """Keep a set selector visible when navigating long lists with the keyboard."""
         widget = event.widget
         top, height = selection_canvas.canvasy(0), selection_canvas.winfo_height()
         y, h = widget.winfo_y(), widget.winfo_height()
@@ -6169,40 +6164,30 @@ def launch_gui(db_path=None):
     _bind_vertical_scroll(check_frame, selection_canvas)
     _bind_vertical_scroll(check_hscroll, selection_canvas)
 
-    def refresh_sets(prefer_id=None, enable_new=False):
-        previous_checks = {key: var.get() for key, var in enabled_vars.items()}
-        old_focus = focused.get()
+    def refresh_sets(prefer_id=None):
+        preferred = str(prefer_id) if prefer_id is not None else focused.get()
         for child in check_items.winfo_children():
             child.destroy()
         dataset_cache.clear()
-        enabled_vars.clear()
         set_labels.clear()
         records = [store.get_set(record["id"]) for record in store.list_sets()]
         selections.sync(records)
         for full in records:
             key = str(full["id"])
             dataset_cache[key] = full
-            checked = previous_checks.get(key, False)
-            if enable_new and str(prefer_id) == key:
-                checked = True
-            if not previous_checks and prefer_id is None:
-                checked = full["name"] == PROSTATE_SET_NAME
-            var = tk.BooleanVar(value=checked)
-            enabled_vars[key] = var
             set_labels[key] = tk.StringVar()
             refresh_set_label(key)
-            button = ttk.Checkbutton(
-                check_items,
-                variable=var,
-                command=lambda key=key: set_enabled_changed(key),
+            button = ttk.Radiobutton(
+                check_items, variable=focused, value=key, command=selected_set_changed,
                 textvariable=set_labels[key],
             )
             button.pack(anchor="w", padx=4, pady=4)
             _bind_vertical_scroll(button, selection_canvas)
             button.bind("<FocusIn>", reveal_set)
-        sync_prescription_tabs(
-            prefer_id=prefer_id if prefer_id is not None else old_focus, refresh=True
-        )
+        default = next((key for key, full in dataset_cache.items() if full["name"] == PROSTATE_SET_NAME),
+                       next(iter(dataset_cache), ""))
+        focused.set(preferred if preferred in dataset_cache else default)
+        sync_prescription_tab()
         invalidate_result()
 
     def import_set_csv():
@@ -6441,7 +6426,7 @@ def launch_gui(db_path=None):
                 return
             dialog.destroy()
             selections.alpha_beta_text.pop(str(new_id), None)
-            refresh_sets(prefer_id=new_id, enable_new=(record is None))
+            refresh_sets(prefer_id=new_id)
 
         ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right", padx=4)
         ttk.Button(actions, text="Save prescription set", command=save_form).pack(
@@ -6485,15 +6470,7 @@ def launch_gui(db_path=None):
         if not can_run():
             return
         try:
-            checked = [
-                selections.configured_set(dataset_cache[key])
-                for key, enabled in enabled_vars.items()
-                if enabled.get()
-            ]
-            if not checked:
-                raise ValueError(
-                    "Select at least one prescription set before running optimization."
-                )
+            selected = selections.configured_set(dataset_cache[focused.get()])
             method = next(
                 (key for key, label in method_labels.items() if label == var_method.get()),
                 None,
@@ -6504,7 +6481,7 @@ def launch_gui(db_path=None):
             tolerance = float(var_bound_pct.get())
 
             def calculate(report):
-                result = analyze_selected(checked, start, stop, step, method=method,
+                result = analyze_selected([selected], start, stop, step, method=method,
                                           bound_pct=tolerance,
                                           progress=_progress_span(report, 0, .75))
                 details = _prepare_analysis(result["sets"], _progress_span(report, .75, 1))
@@ -6524,9 +6501,12 @@ def launch_gui(db_path=None):
             result_holder["result"] = res
             clear_analysis_tabs()
             result_holder["embedded_analysis"] = open_analysis_window(
-                root, res, container=analysis_controls, tabs=result_tabs, settings_path=plot_settings_path,
-                simulation_bounds_for=analysis_sampling_bounds,
+                root, res, container=analysis_controls, tabs=result_tabs, simulation_container=simulation_area,
+                settings_path=plot_settings_path,
+                simulation_bound_overrides=selections.simulation_bound_overrides,
+                simulation_bounds_changed=simulation_bounds_changed,
             )
+            workspace_tabs.tab(simulation_area, state="normal")
             result_tabs.select(plotbox)
             for item in results_table.get_children():
                 results_table.delete(item)
@@ -6561,14 +6541,12 @@ def launch_gui(db_path=None):
                     ),
                 )
             status.set(
-                f"{len(res['sets'])} set(s), {sum(len(ds['result']['schedules']) for ds in res['sets'])} prescriptions; "
-                f"independently calibrated using "
-                f"{OPTIMIZATION_METHODS[method].lower()}; "
-                f"{res['bound_pct']:g}% profile bounds. "
+                f"{selected['name']} · {len(selected['prescriptions'])} prescriptions · "
+                f"{OPTIMIZATION_METHODS[method]} · {res['bound_pct']:g}% profile bounds. "
                 + (
-                    f"WARNING: {boundary_count} minimum/minima lie on a grid boundary; expand the interval."
+                    "The minimum lies on a grid boundary. Expand the search interval."
                     if boundary_count
-                    else "All minima lie inside the selected grid."
+                    else "The minimum lies inside the selected grid."
                 )
             )
             ax.set_axis_on()
@@ -6594,7 +6572,8 @@ def launch_gui(db_path=None):
             return
         result_holder["analysis_window"] = open_analysis_window(
             root, result_holder["result"], settings_path=plot_settings_path,
-            simulation_bounds_for=analysis_sampling_bounds,
+            simulation_bound_overrides=selections.simulation_bound_overrides,
+            simulation_bounds_changed=simulation_bounds_changed,
         )
 
     analysis_button = ttk.Button(result_toolbar, text="Analysis…", command=open_analysis)
@@ -6651,9 +6630,6 @@ def launch_gui(db_path=None):
     set_menu.add_command(label="Edit prescription set", command=edit_selected)
     set_menu.add_command(label="Delete prescription set", command=delete_selected)
     set_menu.add_separator()
-    set_menu.add_command(label="Select all sets", command=lambda: set_all_checks(True))
-    set_menu.add_command(label="Clear all sets", command=lambda: set_all_checks(False))
-    set_menu.add_separator()
     set_menu.add_command(label="Save α/β", command=lambda: save_main_alpha_beta(focused.get()))
     set_menu.add_command(label="Select all prescriptions", command=lambda: select_prescriptions(True, focused.get()))
     set_menu.add_command(label="Clear all prescriptions", command=lambda: select_prescriptions(False, focused.get()))
@@ -6675,6 +6651,7 @@ def launch_gui(db_path=None):
     menubar.add_cascade(label="View", menu=view_menu)
     view_menu.add_command(label="Prescriptions", command=lambda: workspace_tabs.select(prescription_list))
     view_menu.add_command(label="Results", command=lambda: workspace_tabs.select(results_area))
+    view_menu.add_command(label=P_VALUE_TAB, command=lambda: workspace_tabs.select(simulation_area))
     view_menu.add_separator()
 
     def select_result_tab(label):
@@ -6711,9 +6688,6 @@ def launch_gui(db_path=None):
     methods.bind("<<ComboboxSelected>>", method_changed)
     for var in (var_start, var_end, var_step, var_bound_pct):
         var.trace_add("write", invalidate_result)
-    focused.trace_add("write", lambda *_args: refresh_simulation_bounds())
-    for field, variable in sampling_fields.items():
-        variable.trace_add("write", lambda *_args, field=field: sampling_field_changed(field))
     refresh_sets()
     root.mainloop()
 

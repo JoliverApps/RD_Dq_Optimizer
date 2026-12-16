@@ -1429,8 +1429,10 @@ def check_gui(app, db_path, result):
 
                 workspace_tabs = notebook.master.master
                 assert [workspace_tabs.tab(page, "text") for page in workspace_tabs.tabs()] == [
-                    "Prescriptions", "Results"
+                    "Prescriptions", "Results", "p-value test",
                 ]
+                p_value_page = workspace_tabs.tabs()[2]
+                assert workspace_tabs.tab(p_value_page, "state") == "disabled"
 
                 def menu_item(label, parent=root):
                     for menu in children(parent):
@@ -1447,9 +1449,12 @@ def check_gui(app, db_path, result):
 
                 def view(name):
                     workspace_tabs.select(notebook.master)
-                    page = next(tab for tab in notebook.tabs() if notebook.tab(tab, "text") == name)
-                    notebook.select(page)
-                    notebook.event_generate("<<NotebookTabChanged>>")
+                    selector = set_radio(name)
+                    if not selector.instate(["selected"]):
+                        selector.invoke()
+                    assert len(notebook.tabs()) == 1
+                    page = notebook.tabs()[0]
+                    assert notebook.tab(page, "text") == name
                     frame = root.nametowidget(page)
                     tree = next(w for w in children(frame) if isinstance(w, ttk.Treeview))
                     ab_entry = next(
@@ -1459,11 +1464,11 @@ def check_gui(app, db_path, result):
                     )
                     return frame, tree, ab_entry
 
-                def set_checkbox(name):
+                def set_radio(name):
                     return next(
                         w
                         for w in children(root)
-                        if isinstance(w, ttk.Checkbutton)
+                        if isinstance(w, ttk.Radiobutton)
                         and w.cget("textvariable")
                         and str(root.getvar(w.cget("textvariable"))).split("\n")[0] == name
                     )
@@ -1633,8 +1638,8 @@ def check_gui(app, db_path, result):
                 optimize.invoke()
                 assert [result_tabs.tab(page, "text") for page in result_tabs.tabs()] == [
                     "Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness",
-                    "p-value test",
                 ]
+                assert workspace_tabs.tab(p_value_page, "state") == "normal"
                 for page in result_tabs.tabs():
                     result_tabs.select(page)
                     root.update_idletasks()
@@ -1660,19 +1665,34 @@ def check_gui(app, db_path, result):
                 upper = float(calibration["Upper Dq bound (Gy)"])
                 assert lower < float(calibration["Optimal Dq (Gy)"]) < upper
                 button("p-value test").invoke()
-                assert result_tabs.tab(result_tabs.select(), "text") == "p-value test"
-                test_panel = root.nametowidget(result_tabs.select())
+                assert workspace_tabs.select() == p_value_page
+                test_panel = root.nametowidget(p_value_page)
                 assert not any(isinstance(w, ttk.Notebook) for w in children(test_panel))
 
-                def test_readout(page):
-                    label = next(
-                        w for w in children(page)
-                        if isinstance(w, ttk.Label) and w.cget("textvariable")
-                    )
-                    return str(root.getvar(label.cget("textvariable")))
-
+                bounds_editor = next(
+                    w for w in children(test_panel) if isinstance(w, ttk.LabelFrame)
+                    and w.cget("text") == "Monte Carlo sampling bounds"
+                )
+                monte_carlo_results = next(
+                    w for w in children(test_panel) if isinstance(w, ttk.LabelFrame)
+                    and w.cget("text") == "Monte Carlo results"
+                )
+                readout = next(w for w in children(monte_carlo_results) if isinstance(w, ttk.Label))
+                root.update_idletasks()
+                assert monte_carlo_results.winfo_rootx() < bounds_editor.winfo_rootx()
+                assert monte_carlo_results.winfo_rooty() == bounds_editor.winfo_rooty()
+                assert monte_carlo_results.winfo_rooty() > button("Run simulation", test_panel).winfo_rooty()
+                assert not any(
+                    isinstance(w, ttk.LabelFrame) and w.cget("text") == "Monte Carlo sampling bounds"
+                    for w in children(settings)
+                )
+                fields = [w for w in bounds_editor.winfo_children() if isinstance(w, ttk.Entry)]
+                original_bounds = [entry.get() for entry in fields]
+                for entry, value in zip(fields, ("42.5", "87.5", "5", "37"), strict=True):
+                    root.setvar(entry.cget("textvariable"), value)
                 total_sets, seed = [
                     w for w in children(test_panel) if isinstance(w, ttk.Entry)
+                    and w.master is not bounds_editor
                 ]
                 assert total_sets.get() == "1000000" and seed.get() == "0"
                 total_sets.delete(0, "end")
@@ -1680,10 +1700,32 @@ def check_gui(app, db_path, result):
                 seed.delete(0, "end")
                 seed.insert(0, "19")
                 button("Run simulation", test_panel).invoke()
-                monte_carlo = test_readout(test_panel)
+                monte_carlo = str(root.getvar(readout.cget("textvariable")))
                 assert "p = B/M" in monte_carlo and "of 31" in monte_carlo
                 assert "Generator seed   19" in monte_carlo
                 assert f"Prescriptions per set   {original_count - 1}" in monte_carlo
+                assert "Total dose bounds   42.5 to 87.5 Gy" in monte_carlo
+                assert "Fraction count bounds   5 to 37" in monte_carlo
+                button("Set to prescription set bounds", bounds_editor).invoke()
+                assert [entry.get() for entry in fields] == original_bounds
+                simulation_canvas = next(w for w in children(test_panel) if isinstance(w, tk.Canvas))
+                simulation_scrollbar = next(w for w in children(test_panel) if isinstance(w, ttk.Scrollbar))
+                viewport = simulation_canvas.master
+                viewport.pack_configure(fill="x", expand=False)
+                viewport.grid_propagate(False)
+                viewport.configure(height=90)
+                root.update()
+                assert simulation_scrollbar.winfo_ismapped() and simulation_canvas.yview()[1] < 1
+                simulation_canvas.event_generate("<MouseWheel>", delta=-120)
+                assert simulation_canvas.yview()[0] > 0
+                simulation_canvas.yview_moveto(1)
+                assert simulation_canvas.yview()[1] == 1
+                simulation_canvas.yview_moveto(0)
+                viewport.configure(height=0)
+                viewport.grid_propagate(True)
+                viewport.pack_configure(fill="both", expand=True)
+                workspace_tabs.select(result_tabs.master)
+                root.update()
 
                 embedded_clinical = next(
                     page for page in result_tabs.tabs()
@@ -1721,9 +1763,8 @@ def check_gui(app, db_path, result):
                 root.geometry("1440x1040")
 
                 other_name = "Verification — saved set"
-                set_checkbox(other_name).invoke()
-                assert len(notebook.tabs()) == 2
-                other_frame, other_tree, other_ab = view(other_name)
+                _, other_tree, other_ab = view(other_name)
+                assert not set_radio(app.PROSTATE_SET_NAME).instate(["selected"])
                 assert len(other_tree.get_children()) == 15 and float(other_ab.get()) == 2.0
                 root.setvar(other_ab.cget("textvariable"), "3.1")
                 root.update_idletasks()
@@ -1731,47 +1772,19 @@ def check_gui(app, db_path, result):
                 other_tree.event_generate("<Button-1>", x=x + width // 2, y=y + height // 2)
                 assert other_tree.set("0", "include") == "☐"
                 optimize.invoke()
-                rows_before = [results.item(item, "values") for item in results.get_children()]
-                assert len(rows_before) == 2
-                # Switching tabs must reuse widgets and avoid database reads or result invalidation.
+                rows = results.get_children()
+                assert len(rows) == 1 and results.item(rows[0], "values")[0] == other_name
                 with patch.object(
                     app.PrescriptionStore,
                     "get_set",
-                    side_effect=AssertionError("A tab switch loaded the database"),
+                    side_effect=AssertionError("Switching the set loaded the database"),
                 ):
-                    for _ in range(3):
-                        shown, tree, entry = view(app.PROSTATE_SET_NAME)
-                        assert shown is frame and tree is prescriptions
-                        assert float(entry.get()) == 2.2 and tree.set("0", "include") == "☐"
-                        shown, tree, entry = view(other_name)
-                        assert shown is other_frame and tree is other_tree
-                        assert float(entry.get()) == 3.1 and tree.set("0", "include") == "☐"
-                assert rows_before == [
-                    results.item(item, "values") for item in results.get_children()
-                ]
-
-                set_checkbox(other_name).invoke()
-                assert len(notebook.tabs()) == 1
-                set_checkbox(other_name).invoke()
-                _, other_tree, other_ab = view(other_name)
-                assert float(other_ab.get()) == 3.1 and other_tree.set("0", "include") == "☐"
-                button("Clear all sets").invoke()
-                assert not notebook.tabs()
-                assert optimize.instate(["disabled"])
-                assert menu_state("Run optimization") == "disabled"
-                assert button("Analysis…").instate(["disabled"])
-                assert menu_state("Analysis…") == "disabled"
-                # Keyboard callbacks share the same selection guard as menus and buttons.
-                root.event_generate("<Control-r>")
-                root.update_idletasks()
-                assert not results.get_children()
-                button("Select all sets").invoke()
-                assert optimize.instate(["!disabled"])
-                assert menu_state("Run optimization") == "normal"
-                assert len(notebook.tabs()) == 2
-                _, other_tree, other_ab = view(other_name)
-                assert float(other_ab.get()) == 3.1 and other_tree.set("0", "include") == "☐"
-                set_checkbox(other_name).invoke()
+                    _, tree, entry = view(app.PROSTATE_SET_NAME)
+                    assert not results.get_children() and button("Analysis…").instate(["disabled"])
+                    assert workspace_tabs.tab(p_value_page, "state") == "disabled"
+                    assert float(entry.get()) == 2.2 and tree.set("0", "include") == "☐"
+                    _, tree, entry = view(other_name)
+                    assert float(entry.get()) == 3.1 and tree.set("0", "include") == "☐"
                 frame, prescriptions, ab_entry = view(app.PROSTATE_SET_NAME)
                 assert float(ab_entry.get()) == 2.2 and prescriptions.set("0", "include") == "☐"
 
