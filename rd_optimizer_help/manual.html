@@ -94,8 +94,8 @@
       Fill in α/β if the file leaves it blank, then click <strong>Save prescription set</strong>.</li>
   </ol>
   <pre>name,total_gy,fractions,prescriptions_set,alpha_beta,is_reference,local_control_pct
-Conventional,78,39,Example,1.5,1,91.6
-Hypofractionated,70,28,Example,1.5,0,99.4
+Conventional,78,39,Example,1.5,1,98.3
+Hypofractionated,70,28,Example,1.5,0,99.6
 Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <table>
     <thead><tr><th scope="col">Column</th><th scope="col">What to enter</th></tr></thead>
@@ -172,6 +172,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <a href="#robustness">robustness</a>, or <a href="#exports">export options</a>.</p>
 
   <h2 class="rule" id="clinical">5. Compare observed local tumor control</h2>
+  <p>The prostate preset includes five-year local tumor control for eight prescriptions.
+    The PROFIT (60, 20) value is an approximate five-year local progression-free estimate of 92%.</p>
   <ol>
     <li><a href="#edit-sets">Enter observed outcomes</a> in the prescription set editor, or
       <a href="#import-csv">import them</a> in <code>local_control_pct</code>. Check the rows you want

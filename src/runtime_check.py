@@ -958,9 +958,11 @@ def check_clinical_evaluation(app, folder):
     assert all(p.local_control_pct is None for p in
                app.PrescriptionStore(path, app.DEFAULT_SETS).get_set(record["id"])["prescriptions"])
 
-    previous_rates = {(79.2, 44): 97.0, (60.0, 20): 100 * 113 / 130, (40.0, 5): None}
+    extended_rates = {(78.0, 39): 91.6, (79.2, 44): 96.0, (73.8, 41): 95.3,
+                      (70.0, 28): 99.4, (40.0, 5): 96.4, (38.0, 4): 99.0}
+    previous_rates = extended_rates | {(79.2, 44): 97.0, (60.0, 20): 100 * 113 / 130, (40.0, 5): None}
     previous_rows = [
-        replace(p, local_control_pct=previous_rates.get((p.total_gy, p.fractions), p.local_control_pct))
+        replace(p, local_control_pct=previous_rates.get((p.total_gy, p.fractions)))
         for p in app.PROSTATE_SET["prescriptions"]
     ]
     path = folder / "clinical-saved-preset.sqlite3"
@@ -977,6 +979,21 @@ def check_clinical_evaluation(app, folder):
     assert saved["prescriptions"] == [*app.PROSTATE_SET["prescriptions"][:-1], edited[-1]]
     assert saved["alpha_beta"] == 1.8 and saved["reference_prescription"] == edited[-1]
     assert app.PrescriptionStore(path, app.DEFAULT_SETS).get_set(record["id"]) == saved
+
+    path = folder / "clinical-extended-follow-up.sqlite3"
+    extended_rows = [replace(p, local_control_pct=extended_rates.get((p.total_gy, p.fractions)))
+                     for p in app.PROSTATE_SET["prescriptions"]]
+    extended_rows[3] = replace(extended_rows[3], local_control_pct=None)
+    previous = app.PrescriptionStore(path, {
+        app.PROSTATE_SET_NAME: {"alpha_beta": 1.5, "prescriptions": extended_rows},
+    })
+    with previous._connection() as con:
+        con.execute("INSERT INTO metadata VALUES ('prostate_local_control_seeded', '2')")
+    expected = list(app.PROSTATE_SET["prescriptions"])
+    expected[3] = replace(expected[3], local_control_pct=None)
+    for _ in range(2):
+        upgraded = app.PrescriptionStore(path, app.DEFAULT_SETS).find_set(app.PROSTATE_SET_NAME)
+        assert upgraded["prescriptions"] == expected
 
     store = app.PrescriptionStore(folder / "clinical.sqlite3")
     grouped_rows = [app.Prescription(f"Example {i}", 2 * n, n, observed)
@@ -1000,31 +1017,35 @@ def check_clinical_evaluation(app, folder):
     )["sets"][0]
     study_detail = app.build_analysis(study_fit)
     study = study_detail["clinical"]
-    assert len(study["observations"]) == 6
-    np.testing.assert_allclose(study["mean"], [75.7924676, 96.2833333], atol=1e-5)
-    np.testing.assert_allclose(study["linear"]["r_squared"], 0.0128154, atol=1e-6)
-    np.testing.assert_array_equal(np.sort(study["cluster"]["indices"]), [1, 3, 4, 5])
-    np.testing.assert_allclose(study["cluster"]["minimum"], [75.55224, 96.0], atol=1e-5)
-    np.testing.assert_allclose(study["cluster"]["maximum"], [77.63659, 99.4], atol=1e-5)
+    assert [row["local_control_pct"] for row in study["observations"]] == [
+        98.3, 98.2, 98.8, 99.6, 92.0, 99.7, 98.7, 100.0,
+    ]
+    np.testing.assert_allclose(study["mean"], [74.96013621, 98.1625], atol=1e-5)
+    np.testing.assert_allclose(study["linear"]["r_squared"], 0.15529124, atol=1e-6)
+    np.testing.assert_array_equal(np.sort(study["cluster"]["indices"]), [0, 1, 3, 5, 7])
+    np.testing.assert_allclose(study["cluster"]["minimum"], [75.55224, 98.2], atol=1e-5)
+    np.testing.assert_allclose(study["cluster"]["maximum"], [78.0, 100.0], atol=1e-5)
+    np.testing.assert_allclose([study["logistic"]["bed50_Gy"], study["logistic"]["gamma50"]],
+                               [114.28303, 2.53689], atol=1e-4)
     for observed, expected in ((study, [7.59904948, 49.84571429, 6.559467]),
-                               (study["cluster"], [2.08435323, 44.75428571, 21.47154571])):
+                               (study["cluster"], [2.44776042, 44.75428571, 18.28376885])):
         np.testing.assert_allclose([observed["rd_span"], observed["lq_span"], observed["lq_rd_span_ratio"]],
                                    expected, atol=1e-6)
     summary = dict(app.clinical_basic_summary(study))
     assert summary["LQ EQD2 span"] == "49.85 Gy" and summary["LQ-to-RD EQD2 span ratio"] == "6.6×"
-    assert summary["Cluster LQ EQD2 span"] == "44.75 Gy" and summary["Cluster LQ-to-RD EQD2 span ratio"] == "21.5×"
+    assert summary["Cluster LQ EQD2 span"] == "44.75 Gy" and summary["Cluster LQ-to-RD EQD2 span ratio"] == "18.3×"
     assert not any("area" in key.lower() for key in summary)
     study_fig = Figure()
     app.draw_clinical_plot(study_fig, study)
     axis = study_fig.axes[0]
-    assert len(axis.collections[0].get_offsets()) == 6 and len(axis.patches) == 1
+    assert len(axis.collections[0].get_offsets()) == 8 and len(axis.patches) == 1
     np.testing.assert_allclose(axis.patches[0].get_bbox().extents,
-                               [75.55224, 96.0, 77.63659, 99.4], atol=1e-5)
+                               [75.55224, 98.2, 78.0, 100.0], atol=1e-5)
     assert len(axis.lines) == 2
     # A change of units and reversed control order must preserve membership.
     transformed = study["points"] * [0.001, -0.01] + [0, 1]
     indices = app._clinical_cluster(transformed[::-1])
-    np.testing.assert_array_equal(np.sort(len(transformed) - 1 - indices), [1, 3, 4, 5])
+    np.testing.assert_array_equal(np.sort(len(transformed) - 1 - indices), [0, 1, 3, 5, 7])
     fit = clinical["logistic"]
     assert fit["slope_per_Gy"] > 0
     np.testing.assert_allclose(app._logistic_control_prediction(fit, fit["bed50_Gy"]), 50)
@@ -1174,7 +1195,8 @@ def check_calculation_progress(app):
     assert actual["idx"] == baseline["idx"] and updates[-1][0] == 1
     updates.clear()
     detail = app.build_analysis({"name": "Progress", "result": actual}, progress=report)
-    assert updates[-1][0] == 1 and len(detail["clinical"]["observations"]) == 6
+    assert updates[-1][0] == 1
+    assert len(detail["clinical"]["observations"]) == sum(p.local_control_pct is not None for p in rows)
 
     def cancel_when(message_part):
         def cancel(fraction, message):
@@ -1903,7 +1925,8 @@ def check_gui(app, db_path, result):
                 root.update()
                 clinical_widgets = list(children(root.nametowidget(clinical_tab)))
                 clinical_text = next(w for w in clinical_widgets if isinstance(w, tk.Text))
-                assert "Prescriptions with recorded local control: 6" in clinical_text.get("1.0", "end")
+                observations = sum(p.local_control_pct is not None for p in saved["prescriptions"][1:])
+                assert f"Prescriptions with recorded local control: {observations}" in clinical_text.get("1.0", "end")
                 assert "Mean local tumor control" in clinical_text.get("1.0", "end")
                 assert "Logistic regression fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))

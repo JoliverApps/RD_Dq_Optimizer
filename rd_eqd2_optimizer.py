@@ -151,21 +151,21 @@ class Prescription:
 
 PROSTATE_SET_NAME = "Prostate — 10 prescriptions"
 PROSTATE_ALPHA_BETA = 1.5
-# Each row carries its own outcome; None means no observed outcome is supplied.
+# Five-year LTC from the prostate calibration study. The PROFIT estimate is approximate.
 PROSTATE_SET = {
     "name": PROSTATE_SET_NAME,
     "alpha_beta": PROSTATE_ALPHA_BETA,
     "prescriptions": [
-        Prescription("Shared conventional reference", 78.00, 39, 91.6),
-        Prescription("RTOG 0126 IMRT", 79.20, 44, 96.0),
+        Prescription("Shared conventional reference", 78.00, 39, 98.3),
+        Prescription("RTOG 0126 IMRT", 79.20, 44, 98.2),
         Prescription("GETUG 06", 80.00, 40),
-        Prescription("RTOG 0415 conventional", 73.80, 41, 95.3),
-        Prescription("RTOG 0415 hypofractionated", 70.00, 28, 99.4),
-        Prescription("PROFIT hypofractionated", 60.00, 20),
+        Prescription("RTOG 0415 conventional", 73.80, 41, 98.8),
+        Prescription("RTOG 0415 hypofractionated", 70.00, 28, 99.6),
+        Prescription("PROFIT hypofractionated", 60.00, 20, 92.0),
         Prescription("PACE-B control", 62.00, 20),
-        Prescription("Mantz SBRT", 40.00, 5, 96.4),
-        Prescription("HYPO-RT-PC ultrahypofractionated", 42.70, 7),
-        Prescription("Fuller SBRT", 38.00, 4, 99.0),
+        Prescription("Mantz SBRT", 40.00, 5, 99.7),
+        Prescription("HYPO-RT-PC ultrahypofractionated", 42.70, 7, 98.7),
+        Prescription("Fuller SBRT", 38.00, 4, 100.0),
     ],
 }
 DEFAULT_Q_STEP = 0.001
@@ -251,7 +251,8 @@ class PrescriptionStore:
     def _populate_prostate_local_control(self, con):
         marker = "prostate_local_control_seeded"
         seeded = con.execute("SELECT value FROM metadata WHERE key=?", (marker,)).fetchone()
-        if seeded is not None and seeded["value"] == "2":
+        version = seeded["value"] if seeded is not None else None
+        if version not in (None, "1", "2"):
             return
         prostate = con.execute("SELECT id FROM tumors WHERE name=?", (PROSTATE_SET_NAME,)).fetchone()
         if prostate is not None:
@@ -266,19 +267,27 @@ class PrescriptionStore:
             prescriptions = PROSTATE_SET["prescriptions"]
             if rows == {p.schedule_key for p in prescriptions}:
                 # Match previous preset values so that edits to observations are preserved.
-                previous = {
-                    "RTOG 0126 IMRT": 97.0,
-                    "PROFIT hypofractionated": 100 * 113 / 130,
-                    "Mantz SBRT": None,
+                extended_follow_up = {
+                    (78.0, 39): 91.6,
+                    (79.2, 44): 96.0,
+                    (73.8, 41): 95.3,
+                    (70.0, 28): 99.4,
+                    (40.0, 5): 96.4,
+                    (38.0, 4): 99.0,
                 }
-                updates = [
-                    (p.local_control_pct, prostate["id"], *p.schedule_key, previous[p.name])
-                    for p in prescriptions if p.name in previous
-                ]
-                if seeded is None:
+                older = {(79.2, 44): 97.0, (60.0, 20): 100 * 113 / 130, (40.0, 5): None}
+                updates = []
+                for p in prescriptions:
+                    if p.local_control_pct is None:
+                        continue
+                    schedule = (p.total_gy, p.fractions)
+                    previous = {extended_follow_up.get(schedule)}
+                    if version != "2" and schedule in older:
+                        previous.add(older[schedule])
+                    if version is None:
+                        previous.add(None)
                     updates.extend(
-                        (p.local_control_pct, prostate["id"], *p.schedule_key, None)
-                        for p in prescriptions if p.local_control_pct is not None
+                        (p.local_control_pct, prostate["id"], *p.schedule_key, value) for value in previous
                     )
                 con.executemany(
                     "UPDATE prescriptions SET local_control_pct=? "
@@ -287,7 +296,7 @@ class PrescriptionStore:
                     updates,
                 )
         con.execute(
-            "INSERT INTO metadata(key,value) VALUES (?, '2') "
+            "INSERT INTO metadata(key,value) VALUES (?, '3') "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (marker,),
         )
