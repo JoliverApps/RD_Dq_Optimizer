@@ -35,6 +35,7 @@ DEFAULT_SIMULATION_SEED = 0
 SIMULATION_BOUND_KEYS = (
     "min_total_dose_Gy", "max_total_dose_Gy", "min_fraction_count", "max_fraction_count",
 )
+DEFAULT_SIMULATION_BOUNDS = dict(zip(SIMULATION_BOUND_KEYS, (1, 100, 1, 100), strict=True))
 MONTE_CARLO_TEST = "Monte Carlo"
 RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness")
 P_VALUE_TAB = "p-value test"
@@ -1833,6 +1834,10 @@ def build_analysis(dataset, progress=None, *, include_clinical=True):
         "method": r["method"],
         "prescriptions": prescriptions,
         "models": models,
+        "bed_stats": {
+            model: _distribution([p[model + "_BED_Gy"] for p in prescriptions], doses)
+            for model in ("RD", "LQ")
+        },
         "bounds": (lo, hi),
         "bound_pct": r["bound_pct"],
         "profile_measure": r["profile_measure"],
@@ -2009,6 +2014,30 @@ def _fractionation_pair(total_gy, fractions):
     return f"({total_gy:.12g}, {fractions})"
 
 
+def clinical_comparison(clinical, indices):
+    """Compare any selected observations on the displayed full-set calibration."""
+    selected = list(indices)
+    if not clinical or len(selected) < 2:
+        return []
+    rows = [clinical["observations"][i] for i in selected]
+    points = clinical["points"][selected]
+    values = _clinical_eqd2_spans(points, rows)
+    count = len(rows)
+    doses = [row["d_Gy"] for row in rows]
+    low, high = points[:, 1].min(), points[:, 1].max()
+    return [
+        ("Selected observations", f"{count} of {len(clinical['observations'])} "
+         f"({100 * count / len(clinical['observations']):.1f}%)"),
+        ("Dose per fraction", f"{min(doses):.2f}–{max(doses):.2f} Gy ({max(doses)/min(doses):.2f}×)"),
+        ("LTC", f"{low:.1f}–{high:.1f}% (difference {high-low:.2f} percentage points)"),
+        ("RD EQD2", f"{min(points[:, 0]):.2f}–{max(points[:, 0]):.2f} Gy"),
+        ("RD EQD2 span", f"{values['rd_span']:.2f} Gy"),
+        ("LQ EQD2 span", f"{values['lq_span']:.2f} Gy" if values["lq_span"] is not None else "N/A"),
+        ("LQ/RD span ratio", f"{values['lq_rd_span_ratio']:.1f}×"
+         if values["lq_rd_span_ratio"] is not None else "N/A"),
+    ]
+
+
 def _clinical_observation_rows(clinical):
     if clinical is None:
         return []
@@ -2016,6 +2045,10 @@ def _clinical_observation_rows(clinical):
         {
             "prescription": row["prescription"],
             "fractionation": _fractionation_pair(row["D_Gy"], row["n"]),
+            "d_Gy": row["d_Gy"],
+            "LQ_EQD2_Gy": row["LQ_EQD2_Gy"],
+            "RD_BED_Gy": row["RD_BED_Gy"],
+            "LQ_BED_Gy": row["LQ_BED_Gy"],
             "RD_EQD2_Gy": row["RD_EQD2_Gy"],
             "local_control_pct": row["local_control_pct"],
         }
@@ -2110,6 +2143,10 @@ def clinical_basic_summary(clinical):
     if cluster is not None:
         low, high = cluster["minimum"], cluster["maximum"]
         rows.append(("Cluster", f"{len(cluster['indices'])} prescriptions"))
+        rows.append(("Cluster prescriptions (D, n)", ", ".join(
+            _fractionation_pair(clinical["observations"][i]["D_Gy"], clinical["observations"][i]["n"])
+            for i in cluster["indices"])))
+        rows.append(("Cluster LTC span", f"{high[1] - low[1]:.2f} percentage points"))
         rows.append(("Cluster RD EQD2 minimum–maximum", f"{low[0]:.2f}–{high[0]:.2f} Gy"))
         rows.append(("Cluster local control range", f"{low[1]:.2f}–{high[1]:.2f}%"))
         rows.extend(spans(cluster, "Cluster "))
@@ -2133,6 +2170,39 @@ def clinical_logistic_summary(clinical):
         lines.append(f"BED50: {bed50:.2f} Gy · EQD2 at 50%: {bed50 / fit['bed_per_eqd2']:.2f} Gy · "
                      f"γ50: {fit['gamma50']:.3g}{extrapolated}")
     return "\n".join(lines)
+
+
+def profile_summary(a):
+    """Signed secants with q increasing, from each crossing to/from the fitted minimum."""
+    fit = a["source_result"]
+    q = a["D_q"]
+    lower, upper = a["bounds"]
+    use_range = a["profile_measure"] == "range"
+    label = "EQD2 range" if use_range else "Sample SD"
+    profile = fit["spread" if use_range else "sample_sd"]
+    minimum = float(profile[fit["idx"]])
+    rise = minimum * a["bound_pct"] / 100
+    # Count contiguous minimum regions rather than counting points on a flat bottom.
+    at_min = np.isclose(profile, minimum, rtol=1e-12, atol=1e-12)
+    minima = int(at_min[0]) + int(np.count_nonzero(~at_min[:-1] & at_min[1:]))
+    return [
+        ("Optimal Dq (Gy)", q),
+        ("Lower Dq bound (Gy)", lower),
+        ("Upper Dq bound (Gy)", upper),
+        ("Calibration span (Gy)", upper - lower if None not in (lower, upper) else None),
+        ("Profile tolerance (%)", a["bound_pct"]),
+        (f"{label} at optimum (Gy)", minimum),
+        (f"{label} at tolerance (Gy)", minimum + rise),
+        ("Mean gradient, lower bound to optimum (Gy/Gy)",
+         rise / (lower - q) if lower is not None and lower < q else None),
+        ("Mean gradient, optimum to upper bound (Gy/Gy)",
+         rise / (upper - q) if upper is not None and upper > q else None),
+        ("Minimum regions on the sampled profile", minima),
+        ("Points tied at the minimum", int(at_min.sum())),
+        ("Search start (Gy)", fit["search_start"]),
+        ("Search end (Gy)", fit["search_end"]),
+        ("Search step (Gy)", fit["search_step"]),
+    ]
 
 
 def analysis_summary(a):
@@ -2184,7 +2254,30 @@ def analysis_summary(a):
             ),
         ]
     )
+    for model, stats in a["bed_stats"].items():
+        for label, key in (("mean (Gy)", "mean"), ("sample SD (Gy)", "SD"),
+                           ("span (Gy)", "full_range"), ("RSD (%)", "RSD")):
+            rows.append((f"{model} BED {label}", stats[key]))
+    rows.extend(profile_summary(a)[3:])
     return rows
+
+
+def comparison_summary(a):
+    """Align the common RD and LQ measures while retaining all fit details."""
+    shared = {}
+    fit = []
+    for label, value in analysis_summary(a):
+        prefix, _, name = label.partition(" ")
+        if prefix in ("RD", "LQ"):
+            shared.setdefault(name, {"metric": name})[prefix.lower()] = value
+        else:
+            fit.append({"metric": label, "rd": value, "lq": ""})
+    for model in ("RD", "LQ"):
+        stats = a["models"][model]
+        trend = ("N/A" if stats["slope"] is None else
+                 f"{stats['intercept']:.4f} {stats['slope']:+.5f} d")
+        shared.setdefault("trend", {"metric": "Fitted EQD2 (Gy)"})[model.lower()] = trend
+    return [*shared.values(), *fit]
 
 
 def _prescription_set_bounds(schedules):
@@ -2222,14 +2315,18 @@ def _random_prescription_generator(schedules, seed, bounds=None):
     bounds = _validated_simulation_bounds(_prescription_set_bounds(schedules) if bounds is None else bounds)
     min_total, max_total, min_count, max_count = (bounds[key] for key in SIMULATION_BOUND_KEYS)
     rng = np.random.default_rng(seed)
-    size = len(schedules)
+    return _random_draws(len(schedules), rng, (min_total, max_total, min_count, max_count)), bounds
+
+
+def _random_draws(size, rng, limits):
+    min_total, max_total, min_count, max_count = limits
 
     def generate():
         totals = rng.uniform(min_total, max_total, size=size)
         counts = rng.integers(min_count, max_count, size=size, endpoint=True)
         return totals, counts
 
-    return generate, bounds
+    return generate
 
 
 def _simulation_screen(ab, grid, threshold, method):
@@ -2342,6 +2439,32 @@ def run_prescription_simulation(
     seed=DEFAULT_SIMULATION_SEED, bounds=None, full_distribution=False, progress=None,
 ):
     """Rank the observed sample SD among M sets, including the observed set."""
+    fitted = analysis["source_result"]
+    return run_monte_carlo(
+        len(fitted["schedules"]), float(fitted["sample_sd"][fitted["idx"]]), fitted["ab"],
+        fitted["search_start"], fitted["search_end"], fitted["search_step"], fitted["method"],
+        samples, seed=seed, bounds=(_prescription_set_bounds(fitted["schedules"])
+                                    if bounds is None else bounds),
+        full_distribution=full_distribution, progress=progress,
+        observed_scale=float(np.max(np.abs(fitted["eqd2"][fitted["idx"]]))),
+    )
+
+
+def run_monte_carlo(size, observed_sd, ab, start, stop, step, method="sse",
+                    samples=DEFAULT_SIMULATION_SETS, *, seed=DEFAULT_SIMULATION_SEED,
+                    bounds=None, full_distribution=False, progress=None, observed_scale=None):
+    """Rank a supplied sample SD without requiring a prescription list or fitted result."""
+    if isinstance(size, (bool, np.bool_)) or not isinstance(size, (int, np.integer)) or size < 2:
+        raise ValueError("Enter at least two prescriptions per generated set (N).")
+    size = int(size)
+    observed = float(observed_sd)
+    if not math.isfinite(observed) or observed < 0:
+        raise ValueError("Enter a finite, nonnegative reference sample SD in Gy.")
+    ab = validated_alpha_beta(ab)
+    if method not in OPTIMIZATION_METHODS:
+        raise ValueError("Select a valid optimization criterion.")
+    grid = grid_values(start, stop, step)
+    bounds = _validated_simulation_bounds(DEFAULT_SIMULATION_BOUNDS if bounds is None else bounds)
     if (isinstance(samples, (bool, np.bool_)) or not isinstance(samples, (int, np.integer))
             or samples < 2):
         raise ValueError("M must be a whole number of at least 2, including the observed set.")
@@ -2350,19 +2473,12 @@ def run_prescription_simulation(
         raise ValueError("Seed must be a nonnegative whole number.")
     total, seed = int(samples), int(seed)
     generated = total - 1
-    fitted = analysis["source_result"]
-    observed = float(fitted["sample_sd"][fitted["idx"]])
-    observed_scale = float(np.max(np.abs(fitted["eqd2"][fitted["idx"]])))
-    tolerance = 64 * np.finfo(float).eps * observed_scale
-    ab, start, stop, step = (
-        fitted[key] for key in ("ab", "search_start", "search_end", "search_step")
-    )
-    method = fitted["method"]
-    size = len(fitted["schedules"])
-    generate, bounds = _random_prescription_generator(fitted["schedules"], seed, bounds)
+    tolerance = 64 * np.finfo(float).eps * (observed_scale if observed_scale is not None else observed)
+    limits = tuple(bounds[key] for key in SIMULATION_BOUND_KEYS)
+    generate = _random_draws(size, np.random.default_rng(seed), limits)
     threshold = (size - 1) * (observed + tolerance)**2
     screen = None if full_distribution else _simulation_screen(
-        ab, grid_values(start, stop, step), threshold, method
+        ab, grid, threshold, method
     )
     batch_size = min(2048, max(1, 32768 // size))
     hits = 0
@@ -2398,6 +2514,11 @@ def run_prescription_simulation(
     hits += certified_hits
     _report_progress(progress, 1, "Random prescription simulation complete")
     return {
+        "input_alpha_beta_Gy": ab,
+        "q_start_Gy": float(start),
+        "q_end_Gy": float(stop),
+        "q_step_Gy": float(step),
+        "criterion": method,
         "generated_sets": generated,
         "total_sets": total,
         "prescriptions_per_set": size,
@@ -2411,6 +2532,23 @@ def run_prescription_simulation(
         **bounds,
         "simulated_SDs_Gy": sample_sd,
     }
+
+
+def _simulation_summary(result):
+    return {key: value for key, value in result.items() if key != "simulated_SDs_Gy"}
+
+
+def export_simulation_csv(path, result):
+    """Save the test settings and rank even if no optimization has been run."""
+    with Path(path).open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.writer(stream)
+        summary = _simulation_summary(result)
+        writer.writerow(summary)
+        writer.writerow(summary.values())
+        if result["simulated_SDs_Gy"] is not None:
+            writer.writerow([])
+            writer.writerow(["generated_set", "SD_Gy"])
+            writer.writerows(enumerate(result["simulated_SDs_Gy"], 1))
 
 
 def _prescription_p_text(result):
@@ -2486,6 +2624,10 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
         sensitivity.append(
             {
                 "alpha_beta_Gy": ab,
+                "alpha_beta_change_percent": 100 * (ab / a["input_alpha_beta"] - 1),
+                "D_q_change_Gy": detail["D_q"] - a["D_q"],
+                "D_q_change_percent": (100 * (detail["D_q"] - a["D_q"]) / abs(a["D_q"])
+                                       if a["D_q"] else None),
                 "fitted_alpha_beta_Gy": detail["alpha_beta"],
                 "D_q_Gy": detail["D_q"],
                 "mean_EQD2_Gy": detail["models"]["RD"]["mean"],
@@ -2527,7 +2669,15 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
     deviations = [row["held_out_deviation_Gy"] for row in held_out]
     standardized = [row for row in held_out if row["absolute_deviation_in_SD"] is not None]
     largest = max(standardized, key=lambda row: row["absolute_deviation_in_SD"], default=None)
+    summary = {}
+    for field in ("D_q_Gy", "mean_EQD2_Gy", "sample_SD_Gy", "RSD_percent", "eta_percent",
+                  "held_out_deviation_Gy", "absolute_deviation_percent"):
+        values = [row[field] for row in held_out if row[field] is not None]
+        if values:
+            summary["min_" + field] = min(values)
+            summary["max_" + field] = max(values)
     a["robustness"] = {
+        "ranges": summary,
         "leave_one_out": held_out,
         "alpha_beta_sensitivity": sensitivity,
         "horizontal_trend": flat,
@@ -2546,6 +2696,10 @@ def _leave_one_out_agreement(robustness):
         return ""
     text = (f"{robustness['within_two_SD']} of {len(rows)} held-out EQD2 values were within "
             "two sample SDs of the respective retained-set means.")
+    ranges = robustness["ranges"]
+    text += (f" Leave-one-out Dq range {ranges['min_D_q_Gy']:.4f}–{ranges['max_D_q_Gy']:.4f} Gy.")
+    if "max_absolute_deviation_percent" in ranges:
+        text += f" Maximum absolute relative error {ranges['max_absolute_deviation_percent']:.2f}%."
     largest = robustness["largest_standardized_deviation"]
     if largest is not None:
         pct = largest["absolute_deviation_percent"]
@@ -2639,18 +2793,25 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
         rows = clinical_basic_summary(clinical)
         rows.append(("Logistic regression fit", clinical_logistic_summary(clinical)))
         tables["clinical_evaluation"] = [{"metric": key, "value": value} for key, value in rows]
-        tables["clinical_observations"] = _clinical_observation_rows(clinical)
+        observations = _clinical_observation_rows(clinical)
+        tables["clinical_observations"] = observations
+        indices = a.get("comparison_indices", ())
+        if len(indices) >= 2:
+            tables["selected_observations"] = [observations[i] for i in indices]
+            tables["clinical_comparison"] = [{"metric": key, "value": value}
+                                              for key, value in clinical_comparison(clinical, indices)]
     if a["robustness"]:
         tables.update({k: v for k, v in a["robustness"].items() if isinstance(v, list)})
         robust_summary = {"held_out_RMSE_Gy": a["robustness"]["held_out_RMSE_Gy"],
                           "within_two_SD": a["robustness"]["within_two_SD"]}
+        robust_summary.update(a["robustness"]["ranges"])
         robust_summary.update(a["robustness"]["horizontal_trend"] or {})
         tables["robustness_summary"] = [
             {"metric": k, "value": v} for k, v in robust_summary.items()
         ]
     if simulation := a.get("simulation"):
         tables["random_prescription_simulation"] = [
-            {key: value for key, value in simulation.items() if key != "simulated_SDs_Gy"}
+            _simulation_summary(simulation), *a.get("other_simulations", [])
         ]
         if simulation["simulated_SDs_Gy"] is not None:
             tables["simulated_prescription_sd"] = [
@@ -2851,6 +3012,14 @@ def _results_report_blocks(detail, figures):
         f"The resulting distribution had a mean EQD2 of {rd['mean']:.2f} Gy, a sample SD of "
         f"{rd['SD']:.2f} Gy, and an RSD of {rd['RSD']:.2f}%, with values ranging from "
         f"{rd['minimum']:.2f} to {rd['maximum']:.2f} Gy.{boundary_note}"))
+    for model in ("RD", "LQ"):
+        eq, bed = detail["models"][model], detail["bed_stats"][model]
+        if model == "LQ" and eq["mean"] is not None:
+            blocks.append(("text", f"LQ yielded a mean EQD2 of {eq['mean']:.2f} Gy "
+                           f"with a sample SD of {eq['SD']:.2f} Gy and an RSD of "
+                           f"{number(eq['RSD'])}%, spanning {eq['minimum']:.2f} to {eq['maximum']:.2f} Gy."))
+        blocks.append(("text", f"The {model} mean BED was {bed['mean']:.2f} Gy, with a span of "
+                       f"{bed['full_range']:.2f} Gy and a sample SD of {bed['SD']:.2f} Gy."))
     simulation = detail["simulation"]
     blocks.append(("text",
         f"For the Monte Carlo test, each of the {simulation['generated_sets']:,} independently generated sets contained "
@@ -2866,6 +3035,16 @@ def _results_report_blocks(detail, figures):
         f"had a sample SD at or below the observed SD of {simulation['observed_SD_Gy']:.2f} Gy. "
         f"Including the observed set gave B = {simulation['qualifying_sets']:,} among "
         f"M = {simulation['total_sets']:,} sets, yielding p = {_prescription_p_text(simulation)}."))
+    for other in detail.get("other_simulations", []):
+        if (other["total_sets"] == simulation["total_sets"] and other["seed"] == simulation["seed"]
+                and any(other[k] != simulation[k] for k in SIMULATION_BOUND_KEYS)):
+            blocks.append(("text", f"Using the same M and seed with bounds of "
+                           f"{other['min_total_dose_Gy']:g}–{other['max_total_dose_Gy']:g} Gy and "
+                           f"{other['min_fraction_count']}–{other['max_fraction_count']} fractions, "
+                           f"{other['qualifying_generated_sets']:,} generated sets met the criterion, "
+                           f"giving B = {other['qualifying_sets']:,} and p = {_prescription_p_text(other)}. "
+                           f"The larger of the two p-values was "
+                           f"{_prescription_p_text(max((other, simulation), key=lambda r: r['p_value']))}."))
     if simulation["minimum_simulated_SD_Gy"] is not None:
         sd_summary = f"The minimum generated SD was {simulation['minimum_simulated_SD_Gy']:.2f} Gy."
         if simulation["median_simulated_SD_Gy"] is not None:
@@ -2918,6 +3097,18 @@ def _results_report_blocks(detail, figures):
         sentence = f"The {detail['bound_pct']:g}% {measure} profile had a bound at {limits}." if limits else ""
         blocks.append(("text", f"At least one {measure} profile bound was outside the search interval."
                        + (f" {sentence}" if sentence else "")))
+    profile = dict(profile_summary(detail))
+    gradients = [number(v, 3, signed=True) for k, v in profile.items() if "gradient" in k]
+    span = profile["Calibration span (Gy)"]
+    span_text = (f"The calibration span was {span:.3f} Gy. " if span is not None
+                 else "Gradients without a crossing are marked N/A. ")
+    tied = profile["Points tied at the minimum"]
+    minimum_text = ("The sampled profile had a single minimum. " if tied == 1 else
+                    f"{tied} sampled points shared the minimum across "
+                    f"{profile['Minimum regions on the sampled profile']} connected regions. ")
+    blocks.append(("text", minimum_text + span_text + f"As q increased, the mean {measure} gradients from the "
+                   f"lower bound to the optimum and from the optimum to the upper bound were "
+                   f"{gradients[0]} and {gradients[1]} Gy/Gy, respectively."))
     blocks.append(("figure", figures["profile"],
         "Optimization profile of RD-derived EQD2 dispersion across candidate q values. "
         "The marker identifies the minimum and the shading shows the profile bounds when both are available."))
@@ -2940,13 +3131,14 @@ def _results_report_blocks(detail, figures):
              f"deviations ranged from {min(deviations):+.2f} to {max(deviations):+.2f} Gy, "
              f"with an overall RMSE of {number(robust['held_out_RMSE_Gy'])} Gy."),
             ("table", "Leave-one-out recalibration. Omitted prescriptions are given as (D, n). "
-             "The deviation e_i is the omitted prescription's EQD2 minus the retained-set mean, "
+             "The sample SD and mean refer to the retained prescriptions. "
+             "The deviation e_P is the omitted prescription's EQD2 minus the retained-set mean, "
              "both evaluated at the recalibrated Dq.",
-             ("Omitted prescription (D, n)", "Dq (Gy)", "Retained mean EQD2 (Gy)", "RSD (%)", "η (%)",
-              "e_i (Gy)"),
+             ("Omitted prescription (D, n)", "Dq (Gy)", "Retained mean EQD2 (Gy)", "Sample SD (Gy)", "RSD (%)", "η (%)",
+              "e_P (Gy)"),
              [(f"{row['omitted_prescription']} {row['fractionation']}",
                number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
-               number(row["RSD_percent"]), number(row["eta_percent"], 3),
+               number(row["sample_SD_Gy"]), number(row["RSD_percent"]), number(row["eta_percent"], 3),
                number(row["held_out_deviation_Gy"], signed=True))
               for row in held_out]),
             ("text", _leave_one_out_agreement(robust)),
@@ -2960,16 +3152,20 @@ def _results_report_blocks(detail, figures):
     if alternatives:
         results = [
             f"At α/β = {row['alpha_beta_Gy']:g} Gy, Dq was {row['D_q_Gy']:.4f} Gy, "
-            f"RSD was {number(row['RSD_percent'])}%"
+            + (f"a change of {number(row['D_q_change_percent'], 2, signed=True)}% from the primary fit, "
+               if row["D_q_change_percent"] is not None else "")
+            + ("at a search boundary. " if row["boundary"] else "at an interior optimum. ")
+            + f"RSD was {number(row['RSD_percent'])}%"
             + (f", and η was {number(row['eta_percent'], 3)}%."
                if row["eta_percent"] is not None else ".")
             for row in alternatives
         ]
         blocks.append(("text", " ".join(results)))
     blocks.append(("table", "Sensitivity to the input α/β.",
-        ("Input α/β (Gy)", "Dq (Gy)", "Mean EQD2 (Gy)", "RSD (%)", "η (%)"),
-        [(number(row["alpha_beta_Gy"]), number(row["D_q_Gy"], 4), number(row["mean_EQD2_Gy"]),
-          number(row["RSD_percent"]), number(row["eta_percent"], 3))
+        ("Input α/β (Gy)", "Dq (Gy)", "Dq shift (%)", "Mean EQD2 (Gy)", "SD (Gy)", "RSD (%)", "η (%)"),
+        [(number(row["alpha_beta_Gy"]), number(row["D_q_Gy"], 4),
+          number(row["D_q_change_percent"], 2, signed=True), number(row["mean_EQD2_Gy"]),
+          number(row["SD_Gy"]), number(row["RSD_percent"]), number(row["eta_percent"], 3))
          for row in sensitivity]))
     blocks.extend([
         ("heading", "Online Calculator and Optimizer"),
@@ -2980,7 +3176,12 @@ def _results_report_blocks(detail, figures):
     return blocks
 
 
-def _report_column_widths(count):
+def _report_column_widths(headings):
+    count = len(headings)
+    if count == 7 and headings[0].startswith("Omitted"):
+        return (.25, .13, .16, .13, .10, .11, .12)
+    if count == 7 and headings[0].startswith("Input"):
+        return (.15, .14, .15, .17, .13, .13, .13)
     return {
         2: (.67, .33),
         4: (.39, .17, .19, .25),
@@ -3016,7 +3217,7 @@ def _write_report_latex(path, blocks):
                           rf"\caption{{{_latex_escape(caption)}}}", r"\end{figure}"])
         else:
             caption, headings, rows = fields
-            first, *other = _report_column_widths(len(headings))
+            first, *other = _report_column_widths(headings)
             columns = fr"@{{}}>{{\raggedright\arraybackslash}}p{{{first * .91:.3f}\linewidth}}" + "".join(
                 fr">{{\centering\arraybackslash}}p{{{width * .91:.3f}\linewidth}}" for width in other
             ) + "@{}"
@@ -3087,7 +3288,7 @@ def _write_report_word(path, blocks):
             table.style = "Table Grid"
             table.autofit = False
             usable_width = section.page_width - section.left_margin - section.right_margin
-            for column, fraction in zip(table.columns, _report_column_widths(len(headings)), strict=True):
+            for column, fraction in zip(table.columns, _report_column_widths(headings), strict=True):
                 column.width = int(usable_width * fraction)
             for cell, label in zip(table.rows[0].cells, headings, strict=True):
                 cell.paragraphs[0].add_run(label).bold = True
@@ -3157,7 +3358,7 @@ def _write_report_pdf(path, blocks):
                 [Paragraph(escape(value), cell) for value in row] for row in rows
             ]
             width = document.width - 12
-            flow.append(LongTable(data, colWidths=[width * part for part in _report_column_widths(len(headings))],
+            flow.append(LongTable(data, colWidths=[width * part for part in _report_column_widths(headings)],
                                   repeatRows=1,
                                   style=[("VALIGN", (0, 0), (-1, -1), "TOP"),
                                          ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8eef2")),
@@ -3191,6 +3392,8 @@ def export_complete_report(
             seed=DEFAULT_SIMULATION_SEED if seed is None else seed, bounds=bounds,
             full_distribution=bool(full_distribution), progress=test_progress,
         )
+    if saved and any(saved[k] != detail["simulation"][k] for k in SIMULATION_BOUND_KEYS):
+        detail["other_simulations"] = [_simulation_summary(saved)]
     destination = Path(destination)
     latex = format_name == "LaTeX"
     directory = destination if latex else destination.parent
@@ -4753,7 +4956,7 @@ def _bind_vertical_scroll(widget, target):
         _bind_vertical_scroll(child, target)
 
 
-def _vertical_scroll_panel(parent):
+def _vertical_scroll_panel(parent, *, horizontal=False):
     """Provide a form viewport with a scrollbar when its content needs one."""
     import tkinter as tk
     from tkinter import ttk
@@ -4776,7 +4979,23 @@ def _vertical_scroll_panel(parent):
     body = ttk.Frame(canvas)
     item = canvas.create_window(0, 0, window=body, anchor="nw")
     body.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox(item)))
-    canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
+    if horizontal:
+        across = ttk.Scrollbar(panel, orient="horizontal", command=canvas.xview)
+        def update_horizontal(first, last):
+            across.set(first, last)
+            if float(first) > 0 or float(last) < 1:
+                across.grid(row=1, column=0, sticky="ew")
+            else:
+                across.grid_remove()
+        canvas.configure(xscrollcommand=update_horizontal)
+        def fit_body(_event=None):
+            width = max(canvas.winfo_width(), body.winfo_reqwidth())
+            if int(float(canvas.itemcget(item, "width"))) != width:
+                canvas.itemconfigure(item, width=width)
+        canvas.bind("<Configure>", fit_body)
+        body.bind("<Configure>", fit_body, add="+")
+    else:
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
     _bind_vertical_scroll(scrollbar, canvas)
     return panel, body, canvas
 
@@ -4849,9 +5068,11 @@ def _simulation_bounds_editor(parent, selection, overrides, changed):
     import tkinter as tk
     from tkinter import ttk
 
-    panel = ttk.LabelFrame(parent, text="Monte Carlo sampling bounds", padding=6)
+    panel = ttk.LabelFrame(parent, text="Monte Carlo sampling bounds", padding=10)
+    for col in (1, 2):
+        panel.columnconfigure(col, weight=1, uniform="bounds")
     for column, label in enumerate(("Minimum", "Maximum"), start=1):
-        ttk.Label(panel, text=label).grid(row=1, column=column, sticky="w")
+        ttk.Label(panel, text=label).grid(row=1, column=column, sticky="w", padx=5)
     fields = {key: tk.StringVar(panel) for key in SIMULATION_BOUND_KEYS}
     for row, label, keys in (
         (2, "Total dose D (Gy)", SIMULATION_BOUND_KEYS[:2]),
@@ -4859,16 +5080,18 @@ def _simulation_bounds_editor(parent, selection, overrides, changed):
     ):
         ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6))
         for column, key in enumerate(keys, start=1):
-            entry = ttk.Entry(panel, textvariable=fields[key], width=8)
+            entry = ttk.Entry(panel, textvariable=fields[key], width=11)
             _validate_numeric_entry(entry, integer=row == 3)
-            entry.grid(row=row, column=column, sticky="ew", padx=(0, 3), pady=2)
+            entry.grid(row=row, column=column, sticky="ew", padx=5, pady=3)
 
     refreshing = False
 
     def refresh(*_args):
         nonlocal refreshing
         key, schedules = selection()
-        bounds = _prescription_set_bounds(schedules) | overrides.get(key, {})
+        defaults = _prescription_set_bounds(schedules) if schedules else DEFAULT_SIMULATION_BOUNDS
+        bounds = defaults | overrides.get(key, {})
+        reset_button.configure(state="normal" if schedules else "disabled")
         refreshing = True
         try:
             for field, variable in fields.items():
@@ -4889,13 +5112,218 @@ def _simulation_bounds_editor(parent, selection, overrides, changed):
         overrides.pop(key, None)
         changed.set(changed.get() + 1)
 
-    reset_button = ttk.Button(panel, text="Set to prescription set bounds", command=reset)
-    reset_button.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+    def broad():
+        key, _ = selection()
+        overrides[key] = DEFAULT_SIMULATION_BOUNDS.copy()
+        changed.set(changed.get() + 1)
+
+    reset_button = ttk.Button(panel, text="Set to prescription set bounds", width=0, command=reset)
+    reset_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    ttk.Button(panel, text="Use 1 to 100", width=0, command=broad).grid(
+        row=4, column=2, sticky="w", padx=5, pady=(6, 0))
     for field, variable in fields.items():
         variable.trace_add("write", lambda *_args, field=field: update_field(field))
     subscription = changed.trace_add("write", refresh)
     panel.bind("<Destroy>", lambda _event: changed.trace_remove("write", subscription))
     return panel, refresh
+
+
+def _simulation_panel(page, selection, search, analysis, overrides, changed):
+    """Keep the Monte Carlo workspace independent of the lifetime of result tabs."""
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    view, body, canvas = _vertical_scroll_panel(page, horizontal=True)
+    view.pack(fill="both", expand=True)
+    body.columnconfigure(0, weight=1)
+    controls = ttk.Frame(body)
+    controls.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+    samples = tk.StringVar(page, str(DEFAULT_SIMULATION_SETS))
+    seed = tk.StringVar(page, str(DEFAULT_SIMULATION_SEED))
+    full = tk.BooleanVar(page, False)
+    manual = tk.BooleanVar(page, False)
+    size = tk.StringVar(page, "10")
+    ab = tk.StringVar(page, "1.5")
+    sd = tk.StringVar(page)
+    saved = {}
+    manual_result = None
+    manual_preference = False
+
+    def field(parent, label, var, integer=False):
+        ttk.Label(parent, text=label).pack(side="left")
+        entry = ttk.Entry(parent, textvariable=var, width=10)
+        _validate_numeric_entry(entry, integer=integer)
+        entry.pack(side="left", padx=(5, 10))
+
+    field(controls, "Total sets (M)", samples, True)
+    field(controls, "Seed", seed, True)
+
+    def selected_rows():
+        key, rows, _ = selection()
+        return key, rows
+
+    bounds_panel, refresh_bounds = _simulation_bounds_editor(body, selected_rows, overrides, changed)
+    bounds_panel.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+    reference = ttk.Frame(body)
+    reference.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+    reference.columnconfigure(0, weight=1)
+    settings = ttk.Frame(reference)
+    settings.grid(row=1, column=0, sticky="w")
+    field(settings, "Set size (N)", size, True)
+    field(settings, "α/β (Gy)", ab)
+    field(settings, "Reference SD (Gy)", sd)
+    source = tk.StringVar(page)
+    source_label = ttk.Label(reference, textvariable=source, width=1, wraplength=520)
+    source_label.grid(row=1, column=0, sticky="ew")
+    source_label.bind("<Configure>", lambda e: source_label.configure(wraplength=max(1, e.width - 6)))
+    ttk.Checkbutton(reference, text="Fit all generated sets for SD export", variable=full).grid(
+        row=2, column=0, sticky="w")
+    results = ttk.LabelFrame(body, text="Monte Carlo results", padding=10)
+    results.grid(row=3, column=0, sticky="ew")
+    note = tk.StringVar(page)
+    readout = ttk.Label(results, textvariable=note, justify="left", width=1, wraplength=540)
+    readout.pack(fill="x")
+    readout.bind("<Configure>", lambda e: readout.configure(wraplength=max(1, e.width - 6)))
+
+    def options():
+        key, rows = selected_rows()
+        defaults = _prescription_set_bounds(rows) if rows else DEFAULT_SIMULATION_BOUNDS
+        if not samples.get() or not seed.get():
+            raise ValueError("Enter both the total number of sets and the random seed.")
+        return dict(samples=int(samples.get()), seed=int(seed.get()),
+                    bounds=_validated_simulation_bounds(defaults | overrides.get(key, {})),
+                    full_distribution=full.get())
+
+    def attach(detail):
+        # Only fitted-set runs with the same inputs may appear in an optimization report.
+        if detail is not None and saved.get("simulation") and not detail.get("simulation"):
+            detail.update(saved)
+
+    def active_result():
+        if manual.get():
+            return manual_result
+        detail = analysis()
+        return (detail or saved).get("simulation")
+
+    def refresh():
+        refresh_bounds()
+        _, rows, alpha = selection()
+        manual.set(manual_preference or len(rows) < 2)
+        use_manual.configure(state="normal" if len(rows) >= 2 else "disabled")
+        detail = analysis()
+        attach(detail)
+        if manual.get():
+            source_label.grid_remove()
+            settings.grid()
+        else:
+            settings.grid_remove()
+            source_label.grid()
+            hint = (f"Sample SD = {detail['models']['RD']['SD']:.8g} Gy" if detail
+                    else "The test fits the selected prescriptions automatically.")
+            source.set(f"Selected prescriptions   N = {len(rows)}   α/β = {alpha} Gy   {hint}")
+        result = active_result()
+        export_button.configure(state="normal" if result else "disabled")
+        if result is None:
+            note.set("M includes the reference set. The test compares its sample SD with "
+                     "the fitted EQD2 sample SD of each of the M − 1 generated sets.")
+            return
+        lines = [
+            f"Last Monte Carlo result   p = B/M = {_prescription_p_text(result)}",
+            f"Sets at or below observed (B)   {result['qualifying_sets']:,} of {result['total_sets']:,}",
+            f"Generated sets at or below observed   "
+            f"{result['qualifying_generated_sets']:,} of {result['generated_sets']:,}",
+            f"Prescriptions per set   {result['prescriptions_per_set']}",
+            f"Total dose bounds   {result['min_total_dose_Gy']:g} to {result['max_total_dose_Gy']:g} Gy",
+            f"Fraction count bounds   {result['min_fraction_count']} to {result['max_fraction_count']}",
+            f"Reference sample SD   {result['observed_SD_Gy']:.10g} Gy",
+            f"α/β   {result['input_alpha_beta_Gy']:g} Gy    Objective   {result['criterion'].upper()}",
+            f"q   {result['q_start_Gy']:g} to {result['q_end_Gy']:g} Gy    Step   {result['q_step_Gy']:g} Gy",
+            f"Generator seed   {result['seed']}",
+        ]
+        for key, label in (("minimum", "Minimum"), ("median", "Median")):
+            value = result[key + "_simulated_SD_Gy"]
+            if value is not None:
+                lines.append(f"{label} generated SD   {value:.4g} Gy")
+        if not manual.get():
+            for other in (detail or saved).get("other_simulations", []):
+                lines.append(f"Previous bounds   {other['min_total_dose_Gy']:g}–{other['max_total_dose_Gy']:g} Gy, "
+                             f"{other['min_fraction_count']}–{other['max_fraction_count']} fractions   "
+                             f"p = {_prescription_p_text(other)}")
+                lines.append("Larger p-value   " + _prescription_p_text(
+                    max((other, result), key=lambda r: r["p_value"])))
+        note.set("\n".join(lines))
+
+    def calculate():
+        nonlocal manual_result
+        try:
+            opts = options()
+            _, rows, alpha = selection()
+            start, stop, step, method = search()
+            detail = analysis()
+            if manual.get():
+                if not (size.get() and ab.get() and sd.get()):
+                    raise ValueError("Enter N, α/β and the reference sample SD for a manual test.")
+                args = (int(size.get()), float(sd.get()), float(ab.get()), start, stop, step, method)
+                manual_result = run_with_progress(page, MONTE_CARLO_TEST,
+                    lambda report: run_monte_carlo(*args, progress=report, **opts))
+            else:
+                def compare(report):
+                    fitted = detail
+                    if fitted is None:
+                        fitted = {"source_result": analyze(
+                            alpha, start, stop, step, rows, method=method,
+                            progress=_progress_span(report, 0, .05))}
+                    return run_prescription_simulation(fitted, progress=_progress_span(report, .05, 1), **opts)
+
+                result = run_with_progress(page, MONTE_CARLO_TEST, compare)
+                previous = active_result()
+                prior = (detail or saved).get("other_simulations", [])
+                if previous and (previous["total_sets"], previous["seed"]) != (result["total_sets"], result["seed"]):
+                    prior = []
+                elif previous and any(previous[k] != result[k] for k in SIMULATION_BOUND_KEYS):
+                    prior = [_simulation_summary(previous)]
+                saved.update(simulation=result, other_simulations=prior)
+                if detail is not None:
+                    detail.update(saved)
+            refresh()
+        except CalculationCancelled:
+            return
+        except Exception as exc:
+            messagebox.showerror(MONTE_CARLO_TEST, str(exc), parent=page)
+
+    def save():
+        result = active_result()
+        if result:
+            path = filedialog.asksaveasfilename(parent=page, defaultextension=".csv",
+                initialfile="MonteCarloResults.csv", filetypes=[("CSV", "*.csv")])
+            if path:
+                try:
+                    export_simulation_csv(path, result)
+                except OSError as exc:
+                    messagebox.showerror("Export Monte Carlo results", str(exc), parent=page)
+
+    def invalidate():
+        saved.clear()
+        refresh()
+
+    def choose_reference():
+        nonlocal manual_preference
+        manual_preference = manual.get()
+        refresh()
+
+    use_manual = ttk.Checkbutton(reference, text="Enter reference values manually", variable=manual,
+                                 command=choose_reference)
+    use_manual.grid(row=0, column=0, sticky="w")
+    ttk.Button(controls, text="Run simulation", width=0, command=calculate,
+               style="Accent.TButton").pack(side="left")
+    export_button = ttk.Button(results, text="Export Monte Carlo CSV…", width=0, command=save)
+    export_button.pack(anchor="w", pady=(6, 0))
+    _bind_vertical_scroll(canvas, canvas)
+    page.bind("<Map>", lambda _event: refresh(), add="+")
+    page.sampling_options = options
+    page.refresh_simulation = refresh
+    page.invalidate_simulation = invalidate
+    refresh()
 
 
 def open_analysis_window(
@@ -4954,11 +5382,6 @@ def open_analysis_window(
     robust_page = ttk.Frame(tabs, padding=6)
     for page, label in zip((plot_page, clinical_page, robust_page), RESULT_ANALYSIS_TABS, strict=True):
         tabs.add(page, text=label)
-    simulation_page = ttk.Frame(tabs if simulation_container is None else simulation_container, padding=12)
-    if simulation_container is None:
-        tabs.add(simulation_page, text=P_VALUE_TAB)
-    else:
-        simulation_page.pack(fill="both", expand=True)
     dispersion_tabs = ttk.Notebook(plot_page)
     dispersion_tabs.pack(fill="both", expand=True)
     dispersion_plot = ttk.Frame(dispersion_tabs)
@@ -5079,15 +5502,19 @@ def open_analysis_window(
     display_options["Show clinical statistics"] = ("clinical", clinical_stats, stats_control, redraw_clinical)
 
     def table(parent, fields, headings=None, name_width=260):
+        from tkinter.font import nametofont
+
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=fields, show="headings")
         for index, field in enumerate(fields):
-            tree.heading(field, text=(headings or {}).get(field, field.replace("_", " ")))
+            title = (headings or {}).get(field, field.replace("_", " "))
+            tree.heading(field, text=title)
+            needed = nametofont("TkHeadingFont").measure(title) + 26
             tree.column(
                 field,
-                width=name_width if index == 0 else 130,
-                minwidth=70,
+                width=max(needed, name_width if index == 0 else 112),
+                minwidth=max(needed, 90),
                 stretch=index == 0,
                 anchor="w" if index == 0 else "center",
             )
@@ -5103,17 +5530,66 @@ def open_analysis_window(
         return tree
 
     def populate(tree, rows):
+        from tkinter.font import nametofont
+
         tree.delete(*tree.get_children())
         fields = tree["columns"]
+        font = nametofont("TkDefaultFont")
+        widths = [tree.column(col, "width") for col in fields]
         for row in rows:
-            tree.insert("", "end", values=[_analysis_value(row.get(field), 7) for field in fields])
+            values = [_analysis_value(row.get(field), 7) for field in fields]
+            tree.insert("", "end", values=values)
+            for i, value in enumerate(values):
+                if len(value) > 12:
+                    widths[i] = max(widths[i], min(640, font.measure(value) + 24))
+        for col, width in zip(fields, widths, strict=True):
+            if width > tree.column(col, "width"):
+                tree.column(col, width=width, minwidth=width)
 
+    def wrapping_note(parent, variable):
+        label = ttk.Label(parent, textvariable=variable, width=1, wraplength=640, justify="left")
+        label.pack(fill="x", pady=(0, 6))
+        label.bind("<Configure>", lambda e: label.configure(wraplength=max(1, e.width - 8)))
+
+    comparison_bar = ttk.Frame(clinical_observations)
+    comparison_bar.pack(fill="x", pady=(0, 5))
+    comparison = tk.StringVar()
+    wrapping_note(clinical_observations, comparison)
     clinical_table = table(
         clinical_observations,
-        ("prescription", "fractionation", "RD_EQD2_Gy", "local_control_pct"),
-        {"prescription": "Prescription", "fractionation": "(D, n)",
-         "RD_EQD2_Gy": "RD EQD2 (Gy)", "local_control_pct": "Local tumor control (%)"},
+        ("prescription", "fractionation", "d_Gy", "RD_EQD2_Gy", "local_control_pct",
+         "LQ_EQD2_Gy", "RD_BED_Gy", "LQ_BED_Gy"),
+        {"prescription": "Prescription", "fractionation": "(D, n)", "d_Gy": "d (Gy)",
+         "RD_EQD2_Gy": "RD EQD2 (Gy)", "local_control_pct": "LTC (%)",
+         "LQ_EQD2_Gy": "LQ EQD2 (Gy)", "RD_BED_Gy": "RD BED (Gy)", "LQ_BED_Gy": "LQ BED (Gy)"},
+        name_width=205,
     )
+
+    def compare_selected(_event=None):
+        detail = current()
+        indices = [clinical_table.index(item) for item in clinical_table.selection()]
+        detail["comparison_indices"] = indices
+        stats = clinical_comparison(detail["clinical"], indices)
+        comparison.set("   ·   ".join(f"{key}  {value}" for key, value in stats) if stats else
+                       "Select two or more rows to compare fraction sizes, EQD2 and local control. "
+                       "Use Ctrl or Command for separate rows and Shift for a range.")
+
+    def select_observations(cluster_only):
+        items = clinical_table.get_children()
+        if cluster_only:
+            items = [items[i] for i in current()["clinical"]["cluster"]["indices"]]
+        clinical_table.selection_set(items)
+        if items:
+            clinical_table.see(items[0])
+
+    clinical_table.bind("<<TreeviewSelect>>", compare_selected)
+    cluster_button = ttk.Button(comparison_bar, text="Select cluster", width=0,
+                                command=lambda: select_observations(True))
+    cluster_button.pack(side="left", padx=(0, 6))
+    ttk.Button(comparison_bar, text="Select all observations", width=0,
+               command=lambda: select_observations(False)).pack(side="left", padx=(0, 6))
+    ttk.Button(comparison_bar, text="Clear comparison", width=0,
+               command=lambda: clinical_table.selection_set(())).pack(side="left")
     pfields = (
         "prescription",
         "D_Gy",
@@ -5144,25 +5620,24 @@ def open_analysis_window(
             "RD_minus_LQ_Gy": "RD minus LQ (Gy)",
         },
     )
-    stable = table(
-        summary_page,
-        ("metric", "value"),
-        {"metric": "Statistic / descriptor", "value": "Value"},
-        430,
-    )
+    stable = table(summary_page, ("metric", "rd", "lq"),
+                   {"metric": "Statistic / descriptor", "rd": "RD", "lq": "LQ"}, 360)
+    for col in ("rd", "lq"):
+        stable.column(col, width=188, minwidth=155)
+
     robust_controls = ttk.Frame(robust_page)
     robust_controls.pack(fill="x", pady=(0, 8))
-    ttk.Label(robust_controls, text="Sensitivity α/β values (Gy, comma separated)").pack(
+    ttk.Label(robust_controls, text="α/β (Gy, comma separated)").pack(
         side="left"
     )
     ab_values = tk.StringVar()
-    sensitivity_entry = ttk.Entry(robust_controls, textvariable=ab_values, width=25)
+    sensitivity_entry = ttk.Entry(robust_controls, textvariable=ab_values, width=17)
     _validate_numeric_entry(sensitivity_entry, series=True)
-    sensitivity_entry.pack(side="left", padx=7)
+    sensitivity_entry.pack(side="left", padx=7, fill="x", expand=True)
     robust_note = tk.StringVar(
         value="Run robustness analysis to calculate leave-one-out and α/β sensitivity."
     )
-    ttk.Label(robust_page, textvariable=robust_note, wraplength=1120).pack(anchor="w", pady=(0, 7))
+    wrapping_note(robust_page, robust_note)
     robust_tabs = ttk.Notebook(robust_page)
     robust_tabs.pack(fill="both", expand=True)
     range_page = ttk.Frame(robust_tabs)
@@ -5171,7 +5646,7 @@ def open_analysis_window(
     robust_tabs.add(range_page, text="Calibration range")
     robust_tabs.add(loo_page, text="Leave-one-out robustness")
     robust_tabs.add(ab_page, text="Sensitivity to α/β")
-    range_table = table(range_page, ("quantity", "value"), {"quantity": "Quantity", "value": "Value"})
+    range_table = table(range_page, ("quantity", "value"), {"quantity": "Quantity", "value": "Value"}, 430)
     loo_table = table(
         loo_page,
         (
@@ -5179,10 +5654,13 @@ def open_analysis_window(
             "fractionation",
             "D_q_Gy",
             "mean_EQD2_Gy",
+            "sample_SD_Gy",
             "RSD_percent",
             "eta_percent",
             "held_out_EQD2_Gy",
             "held_out_deviation_Gy",
+            "absolute_deviation_in_SD",
+            "absolute_deviation_percent",
             "boundary",
         ),
         {
@@ -5193,7 +5671,10 @@ def open_analysis_window(
             "RSD_percent": "RSD (%)",
             "eta_percent": "η (%)",
             "held_out_EQD2_Gy": "Held-out EQD2 (Gy)",
-            "held_out_deviation_Gy": "eᵢ (Gy)",
+            "sample_SD_Gy": "Retained SD (Gy)",
+            "held_out_deviation_Gy": "Deviation (Gy)",
+            "absolute_deviation_in_SD": "|e_P| / SD",
+            "absolute_deviation_percent": "|e_P| / mean (%)",
             "boundary": "Boundary",
         },
     )
@@ -5202,132 +5683,84 @@ def open_analysis_window(
         (
             "alpha_beta_Gy",
             "D_q_Gy",
+            "D_q_change_percent",
+            "alpha_beta_change_percent",
+            "D_q_change_Gy",
             "mean_EQD2_Gy",
             "SD_Gy",
             "RSD_percent",
             "eta_percent",
             "boundary",
         ),
+        {"alpha_beta_Gy": "Input α/β (Gy)", "D_q_Gy": "Dq (Gy)",
+         "D_q_change_percent": "Dq shift (%)", "alpha_beta_change_percent": "α/β shift (%)",
+         "D_q_change_Gy": "Dq shift (Gy)", "mean_EQD2_Gy": "Mean EQD2 (Gy)",
+         "SD_Gy": "Sample SD (Gy)", "RSD_percent": "RSD (%)", "eta_percent": "η (%)",
+         "boundary": "Boundary"},
         name_width=140,
     )
-    def integer_test_entry(parent, label, variable):
-        ttk.Label(parent, text=label).pack(side="left")
-        entry = ttk.Entry(parent, textvariable=variable, width=10)
-        _validate_numeric_entry(entry, integer=True)
-        entry.pack(side="left", padx=(7, 15))
+    simulation_page = simulation_container
+    if simulation_page is None:
+        simulation_page = ttk.Frame(tabs, padding=12)
+        tabs.add(simulation_page, text=P_VALUE_TAB)
 
-    simulation_view, simulation_body, simulation_canvas = _vertical_scroll_panel(simulation_page)
-    simulation_view.pack(fill="both", expand=True)
-    simulation_body.columnconfigure(0, weight=1)
-    simulation_controls = ttk.Frame(simulation_body)
-    simulation_controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-    simulation_samples = tk.StringVar(value=str(DEFAULT_SIMULATION_SETS))
-    simulation_seed = tk.StringVar(value=str(DEFAULT_SIMULATION_SEED))
-    simulation_full = tk.BooleanVar(value=False)
-    integer_test_entry(simulation_controls, "Total sets (M)", simulation_samples)
-    integer_test_entry(simulation_controls, "Seed", simulation_seed)
-    ttk.Checkbutton(simulation_body, text="Fit all generated sets for SD export",
-                    variable=simulation_full).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
-    if simulation_bound_overrides is None:
-        simulation_bound_overrides = {}
-    if simulation_bounds_changed is None:
-        simulation_bounds_changed = tk.IntVar(simulation_page)
+        def selection():
+            dataset = datasets[selector.current()]
+            key = dataset.get("id")
+            fit = dataset["result"]
+            return str(selector.current() if key is None else key), fit["schedules"], fit["ab"]
 
-    def sampling_selection(dataset):
-        set_id = dataset.get("id")
-        return str(selector.current() if set_id is None else set_id), dataset["result"]["schedules"]
+        def search():
+            fit = current()["source_result"]
+            return fit["search_start"], fit["search_end"], fit["search_step"], fit["method"]
 
-    sampling_panel, refresh_sampling_fields = _simulation_bounds_editor(
-        simulation_body, lambda: sampling_selection(datasets[selector.current()]),
-        simulation_bound_overrides, simulation_bounds_changed,
-    )
-    sampling_panel.grid(row=2, column=1, sticky="ne")
-    simulation_results = ttk.LabelFrame(simulation_body, text="Monte Carlo results", padding=8)
-    simulation_results.grid(row=2, column=0, sticky="new", padx=(0, 12))
-    simulation_note = tk.StringVar()
-    simulation_readout = ttk.Label(simulation_results, textvariable=simulation_note,
-                                  justify="left", width=1, wraplength=650)
-    simulation_readout.pack(fill="x")
-    simulation_readout.bind("<Configure>", lambda event: simulation_readout.configure(
-        wraplength=max(1, event.width)
-    ))
+        _simulation_panel(simulation_page, selection, search, current,
+                          {} if simulation_bound_overrides is None else simulation_bound_overrides,
+                          simulation_bounds_changed or tk.IntVar(simulation_page))
 
-    def sampling_options(dataset):
-        key, schedules = sampling_selection(dataset)
-        return {"samples": int(simulation_samples.get()), "seed": int(simulation_seed.get()),
-                "bounds": _prescription_set_bounds(schedules) | simulation_bound_overrides.get(key, {}),
-                "full_distribution": simulation_full.get()}
-
-    def refresh_simulation():
-        result = current()["simulation"]
-        if result is None:
-            simulation_note.set(
-                "Monte Carlo draws total doses and fraction counts independently. M includes the observed set."
-            )
-            return
-        lines = [
-            f"Last Monte Carlo result   p = B/M = {_prescription_p_text(result)}",
-            f"Sets at or below observed (B)   {result['qualifying_sets']:,} of {result['total_sets']:,}",
-            f"Generated sets at or below observed   "
-            f"{result['qualifying_generated_sets']:,} of {result['generated_sets']:,}",
-            f"Prescriptions per set   {result['prescriptions_per_set']}",
-            f"Total dose bounds   {result['min_total_dose_Gy']:g} to {result['max_total_dose_Gy']:g} Gy",
-            f"Fraction count bounds   {result['min_fraction_count']} to {result['max_fraction_count']}",
-            f"Observed sample SD   {result['observed_SD_Gy']:.4g} Gy",
-        ]
-        if result["minimum_simulated_SD_Gy"] is not None:
-            lines.append(f"Minimum generated SD   {result['minimum_simulated_SD_Gy']:.4g} Gy")
-        if result["median_simulated_SD_Gy"] is not None:
-            lines.append(f"Median generated SD   {result['median_simulated_SD_Gy']:.4g} Gy")
-        lines.append(f"Generator seed   {result['seed']}")
-        simulation_note.set("\n".join(lines))
-
-    def calculate_simulation():
-        detail = current()
-        try:
-            options = sampling_options(datasets[selector.current()])
-            detail["simulation"] = run_with_progress(
-                window, MONTE_CARLO_TEST,
-                lambda report: run_prescription_simulation(detail, progress=report, **options),
-            )
-            refresh_simulation()
-        except CalculationCancelled:
-            return
-        except Exception as exc:
-            messagebox.showerror(MONTE_CARLO_TEST, str(exc), parent=window)
-
-    ttk.Button(simulation_controls, text="Run simulation", command=calculate_simulation).pack(side="left")
-    _bind_vertical_scroll(simulation_canvas, simulation_canvas)
-    simulation_page.bind("<Map>", lambda _event: refresh_simulation())
     def refresh_robustness():
         detail = current()
-        lower, upper = detail["bounds"]
-        use_range = detail["profile_measure"] == "range"
-        measure = "EQD2 range" if use_range else "Sample SD"
-        minimum = detail["models"]["RD"]["full_range" if use_range else "SD"]
-        tolerance = detail["bound_pct"]
-        rows = [
-            ("Optimal Dq (Gy)", detail["D_q"]),
-            ("Lower Dq bound (Gy)", "Outside search interval" if lower is None else lower),
-            ("Upper Dq bound (Gy)", "Outside search interval" if upper is None else upper),
-            ("Profile tolerance (%)", tolerance),
-            (f"{measure} at optimum (Gy)", minimum),
-            (f"{measure} at tolerance (Gy)", minimum * (1 + tolerance / 100)),
-        ]
-        populate(range_table, [{"quantity": label, "value": value} for label, value in rows])
+        rows = profile_summary(detail)
+        populate(range_table, [{"quantity": label, "value": (
+            "Outside search interval" if value is None and "Dq bound" in label else value
+        )} for label, value in rows])
         robust = detail["robustness"]
         populate(loo_table, robust["leave_one_out"] if robust else [])
         populate(ab_table, robust["alpha_beta_sensitivity"] if robust else [])
-        if robust and robust["leave_one_out"]:
-            message = (f"Held-out RMSE = {robust['held_out_RMSE_Gy']:.2f} Gy. "
-                       + _leave_one_out_agreement(robust))
-            if any(row["boundary"] for row in robust["leave_one_out"]):
-                message += " Some recalibrations reached the selected search boundary."
-            robust_note.set(message)
-        elif robust:
-            robust_note.set("Leave-one-out recalibration requires at least three prescriptions.")
-        else:
+        update_robust_note()
+
+    def update_robust_note(_event=None):
+        detail = current()
+        robust = detail["robustness"]
+        page = robust_tabs.select()
+        if page == str(range_page):
+            profile = dict(profile_summary(detail))
+            measure = "range" if detail["profile_measure"] == "range" else "sample SD"
+            values = [_report_number(v, 3, signed=True) for k, v in profile.items() if "gradient" in k]
+            robust_note.set(f"{detail['bound_pct']:g}% {measure} profile   ·   Dq span "
+                            f"{_report_number(profile['Calibration span (Gy)'], 3)} Gy   ·   "
+                            f"Mean gradients (left, right)   {values[0]}, {values[1]} Gy/Gy")
+        elif not robust:
             robust_note.set("Run robustness analysis to calculate leave-one-out and α/β sensitivity.")
+        elif page == str(ab_page):
+            robust_note.set(f"Primary α/β = {detail['input_alpha_beta']:g} Gy   ·   "
+                            f"Primary Dq = {detail['D_q']:.4f} Gy   ·   "
+                            "Shifts are relative to the primary calibration. Boundary marks a search endpoint.")
+        elif robust["leave_one_out"]:
+            ranges = robust["ranges"]
+            message = (f"Held-out RMSE {robust['held_out_RMSE_Gy']:.2f} Gy   ·   "
+                       f"Deviation {ranges['min_held_out_deviation_Gy']:+.2f} to "
+                       f"{ranges['max_held_out_deviation_Gy']:+.2f} Gy   ·   "
+                       f"RSD {ranges['min_RSD_percent']:.2f}–{ranges['max_RSD_percent']:.2f}%")
+            if "min_eta_percent" in ranges:
+                message += f"   ·   η {ranges['min_eta_percent']:.3f}–{ranges['max_eta_percent']:.3f}%"
+            if any(row["boundary"] for row in robust["leave_one_out"]):
+                message += "   ·   Some fits reached the search boundary."
+            robust_note.set(message + "\n" + _leave_one_out_agreement(robust))
+        else:
+            robust_note.set("Leave-one-out recalibration requires at least three prescriptions.")
+
+    robust_tabs.bind("<<NotebookTabChanged>>", update_robust_note)
 
     def sensitivity_values():
         values = [validated_alpha_beta(value) for value in ab_values.get().split(",") if value.strip()]
@@ -5348,12 +5781,11 @@ def open_analysis_window(
         except Exception as exc:
             messagebox.showerror("Robustness analysis", str(exc), parent=window)
 
-    ttk.Button(robust_controls, text="Run robustness analysis", command=calculate_robustness).pack(
-        side="left", padx=5
+    ttk.Button(robust_controls, text="Run robustness analysis", width=0, command=calculate_robustness).pack(
+        side="right", padx=5
     )
 
     def export_report_dialog():
-        dataset = datasets[selector.current()]
         detail = current()
         dialog = tk.Toplevel(window)
         dialog.title("Complete report")
@@ -5370,7 +5802,8 @@ def open_analysis_window(
             row=1, column=1, sticky="ew"
         )
 
-        ttk.Label(body, text=f"p-value test   {MONTE_CARLO_TEST}").grid(
+        ttk.Label(body, text="Monte Carlo uses the fitted set and current sampling bounds.",
+                  wraplength=360).grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(8, 0)
         )
 
@@ -5378,7 +5811,7 @@ def open_analysis_window(
             try:
                 values = sensitivity_values()
                 choice = fmt.get()
-                test_options = sampling_options(dataset)
+                test_options = simulation_page.sampling_options()
                 if choice == "LaTeX":
                     destination = filedialog.askdirectory(parent=dialog, title="Choose a folder for the LaTeX report")
                 else:
@@ -5464,7 +5897,8 @@ def open_analysis_window(
                         return prepared
 
                     prepared = run_with_progress(dialog, "Preparing robustness export", calculate_all)
-                    cache.update(prepared)
+                    for index, prepared_detail in prepared.items():
+                        cache[index]["robustness"] = prepared_detail["robustness"]
                 for index in indices:
                     detail = cache[index]
                     paths += export_analysis_tables(
@@ -5502,7 +5936,9 @@ def open_analysis_window(
         rd = a["models"]["RD"]
         meta.set(
             f"α/β = {a['alpha_beta']:g} Gy · Dq = {a['D_q']:.6f} Gy · N = {rd['N']} · "
-            + f"Mean EQD2 = {rd['mean']:.3f} Gy · RSD = {rd['RSD']:.3f}% · η = {_analysis_value(rd['eta'], 5)}%"
+            + f"r = {a['r']:.4f} · s = {_analysis_value(a['s'], 4)} Gy⁻¹ · "
+            + f"Mean EQD2 ± SD = {rd['mean']:.2f} ± {rd['SD']:.2f} Gy · RSD = {rd['RSD']:.2f}% · "
+            + (f"η = {rd['eta']:.3f}%" if rd['eta'] is not None else "η = N/A")
             + (" · Optimum at search boundary" if a["boundary"] else "")
         )
         reference_var.set("" if a["reference"] is None else f"{a['reference']:.12g}")
@@ -5517,13 +5953,16 @@ def open_analysis_window(
             )
         )
         populate(ptable, a["prescriptions"])
-        populate(stable, [{"metric": k, "value": v} for k, v in analysis_summary(a)])
+        populate(stable, comparison_summary(a))
         clinical = a["clinical"]
         populate(clinical_table, _clinical_observation_rows(clinical))
+        cluster_button.configure(state="normal" if clinical and clinical["cluster"] else "disabled")
+        compare_selected()
         if clinical:
             summary = clinical_basic_summary(clinical)
             information = (
-                "Clinical summary\n" + "\n".join(f"{key}: {value}" for key, value in summary)
+                f"Clinical summary   ·   {len(clinical['observations'])} of {rd['N']} prescriptions with LTC\n"
+                + "\n".join(f"{key}: {value}" for key, value in summary)
                 + "\n\nLogistic regression fit\n" + clinical_logistic_summary(clinical)
             )
         else:
@@ -5537,8 +5976,10 @@ def open_analysis_window(
         has_interval = logistic is not None and logistic.get("coefficient_covariance") is not None
         ci_control.configure(state="normal" if has_interval else "disabled")
         refresh_robustness()
-        refresh_sampling_fields()
-        refresh_simulation()
+        if simulation_container is None:
+            simulation_page.invalidate_simulation()
+        else:
+            simulation_page.refresh_simulation()
         redraw()
         redraw_clinical()
         update_plot_actions()
@@ -5766,8 +6207,8 @@ def launch_gui(db_path=None):
     ) if event.widget is root else None)
     results_area = ttk.Frame(workspace_tabs, padding=8)
     workspace_tabs.add(results_area, text="Results")
-    simulation_area = ttk.Frame(workspace_tabs)
-    workspace_tabs.add(simulation_area, text=P_VALUE_TAB, state="disabled")
+    simulation_area = ttk.Frame(workspace_tabs, padding=12)
+    workspace_tabs.add(simulation_area, text=P_VALUE_TAB)
     result_toolbar = ttk.Frame(results_area)
     result_toolbar.pack(fill="x", pady=(0, 6))
     ttk.Label(result_toolbar, text="Results", font=("TkDefaultFont", 11, "bold")).pack(side="left")
@@ -5789,25 +6230,42 @@ def launch_gui(db_path=None):
         "range",
         "bounds",
         "location",
+        "span",
+        "grad_left",
+        "grad_right",
+        "r",
+        "s",
+        "eq_min",
+        "eq_max",
     )
+    from tkinter.font import nametofont
+
     results_table = ttk.Treeview(results_grid, columns=columns, show="headings", height=2)
     for key, label, width in [
         ("prescriptions_set", "Prescription set", 250),
-        ("N", "Prescriptions", 90),
-        ("ab", "α/β at the optimum (Gy)", 125),
+        ("N", "N", 48),
+        ("ab", "α/β (Gy)", 86),
         ("dq", "Dq (Gy)", 100),
         ("criterion", "Minimum objective value", 155),
         ("mean", "Mean EQD2 (Gy)", 125),
-        ("sample_sd", "Sample SD of EQD2 (Gy)", 120),
+        ("sample_sd", "Sample SD (Gy)", 120),
         ("rsd", "RSD (%)", 85),
         ("eta", "η (%)", 85),
-        ("range", "EQD2 range (Gy)", 120),
+        ("range", "EQD2 span (Gy)", 120),
         ("bounds", "Dq profile bounds (Gy)", 175),
         ("location", "Minimum location", 125),
+        ("span", "Dq span (Gy)", 105),
+        ("grad_left", "Left gradient (Gy/Gy)", 150),
+        ("grad_right", "Right gradient (Gy/Gy)", 150),
+        ("r", "r", 82),
+        ("s", "s (Gy⁻¹)", 92),
+        ("eq_min", "Minimum EQD2 (Gy)", 145),
+        ("eq_max", "Maximum EQD2 (Gy)", 145),
     ]:
         results_table.heading(key, text=label)
         results_table.column(
-            key, width=width, anchor="w" if key == "prescriptions_set" else "center"
+            key, width=max(width, nametofont("TkHeadingFont").measure(label) + 22),
+            stretch=False, anchor="w" if key == "prescriptions_set" else "center"
         )
     results_scroll = ttk.Scrollbar(results_grid, orient="vertical", command=results_table.yview)
     results_hscroll = ttk.Scrollbar(results_grid, orient="horizontal", command=results_table.xview)
@@ -5842,7 +6300,7 @@ def launch_gui(db_path=None):
                 if str(widget) in result_tabs.tabs():
                     result_tabs.forget(widget)
                 widget.destroy()
-        for child in (*analysis_controls.winfo_children(), *simulation_area.winfo_children()):
+        for child in analysis_controls.winfo_children():
             child.destroy()
         result_holder.pop("embedded_analysis", None)
 
@@ -5868,7 +6326,6 @@ def launch_gui(db_path=None):
         analysis_menu.entryconfigure("Analysis…", state=analysis_state)
         file_menu.entryconfigure("Export results…", state=analysis_state)
         file_menu.entryconfigure("Export complete report…", state=analysis_state)
-        view_menu.entryconfigure(P_VALUE_TAB, state=analysis_state)
         export_button.configure(state=analysis_state)
         view = result_holder.get("embedded_analysis")
         plot_ready = analysis_state == "normal" and workspace_tabs.select() == str(results_area) and (
@@ -5891,9 +6348,6 @@ def launch_gui(db_path=None):
 
     def invalidate_result(*_args):
         clear_analysis_tabs()
-        if workspace_tabs.select() == str(simulation_area):
-            workspace_tabs.select(results_area)
-        workspace_tabs.tab(simulation_area, state="disabled")
         for label in RESULT_ANALYSIS_TABS:
             page = ttk.Frame(result_tabs)
             result_tabs.add(page, text=label, state="disabled")
@@ -5903,6 +6357,8 @@ def launch_gui(db_path=None):
             existing.destroy()
         result_holder["analysis_window"] = None
         result_holder["result"] = None
+        if hasattr(simulation_area, "invalidate_simulation"):
+            simulation_area.invalidate_simulation()
         for item in results_table.get_children():
             results_table.delete(item)
         status.set("Inputs changed. Run optimization to update the plot and results.")
@@ -5989,6 +6445,7 @@ def launch_gui(db_path=None):
         if key not in dataset_cache:
             return
         full = dataset_cache[key]
+        selections.simulation_bound_overrides.pop(key, None)
         selections.set_included(full, range(len(full["prescriptions"])), value)
         refresh_prescriptions(key)
         invalidate_result()
@@ -5998,6 +6455,7 @@ def launch_gui(db_path=None):
             return
         full = dataset_cache[key]
         include = not all(selections.is_included(full, index) for index in indices)
+        selections.simulation_bound_overrides.pop(key, None)
         selections.set_included(full, indices, include)
         refresh_prescriptions(key)
         invalidate_result()
@@ -6154,6 +6612,8 @@ def launch_gui(db_path=None):
         add_dialog_menu(dialog, (("Export…", export), ("Cancel", dialog.destroy)))
 
     def selected_set_changed():
+        selections.simulation_bound_overrides.pop(focused.get(), None)
+        simulation_bounds_changed.set(simulation_bounds_changed.get() + 1)
         if focused.get() in tab_views:
             return
         sync_prescription_tab()
@@ -6515,7 +6975,6 @@ def launch_gui(db_path=None):
                 simulation_bound_overrides=selections.simulation_bound_overrides,
                 simulation_bounds_changed=simulation_bounds_changed,
             )
-            workspace_tabs.tab(simulation_area, state="normal")
             result_tabs.select(plotbox)
             for item in results_table.get_children():
                 results_table.delete(item)
@@ -6531,6 +6990,8 @@ def launch_gui(db_path=None):
                 bounds_text = (
                     f"{lo:.3f}–{hi:.3f}" if lo is not None and hi is not None else "Outside search"
                 )
+                detail = dataset["analysis"]
+                profile = dict(profile_summary(detail))
                 results_table.insert(
                     "",
                     "end",
@@ -6547,6 +7008,11 @@ def launch_gui(db_path=None):
                         f"{r['spread'][i]:.3f}",
                         bounds_text,
                         "BOUNDARY" if boundary else "Interior",
+                        _report_number(profile["Calibration span (Gy)"], 3),
+                        *(_report_number(v, 3, signed=True) for k, v in profile.items() if "gradient" in k),
+                        _report_number(detail["r"], 4), _report_number(detail["s"], 4),
+                        _report_number(detail["models"]["RD"]["minimum"]),
+                        _report_number(detail["models"]["RD"]["maximum"]),
                     ),
                 )
             status.set(
@@ -6698,6 +7164,23 @@ def launch_gui(db_path=None):
     for var in (var_start, var_end, var_step, var_bound_pct):
         var.trace_add("write", invalidate_result)
     refresh_sets()
+
+    def simulation_selection():
+        key = focused.get()
+        record = dataset_cache.get(key)
+        rows = selections.selected_rows(record) if record else []
+        return key, rows, selections.alpha_beta_text.get(key)
+
+    def simulation_search():
+        return float(var_start.get()), float(var_end.get()), float(var_step.get()), method_key()
+
+    def simulation_analysis():
+        result = result_holder["result"]
+        return result["sets"][0]["analysis"] if result else None
+
+    selections.simulation_bound_overrides[focused.get()] = DEFAULT_SIMULATION_BOUNDS.copy()
+    _simulation_panel(simulation_area, simulation_selection, simulation_search, simulation_analysis,
+                      selections.simulation_bound_overrides, simulation_bounds_changed)
     root.mainloop()
 
 
@@ -6803,6 +7286,9 @@ def main():
     for prescription, eq in zip(result["schedules"], result["eqd2"][i], strict=True):
         name, total, fx = prescription.schedule_key
         print(f"{name:32} {total:g} Gy/{fx} fx  -> {eq:.3f} Gy EQD2")
+    detail = build_analysis({"name": a.set_name or "Prescription set", "result": result})
+    run_robustness(detail)
+    export_analysis_tables(detail, a.out)
     print("Saved results to", a.out)
 
 

@@ -799,6 +799,9 @@ def check_prescription_simulation(app):
         assert app.run_prescription_simulation(detail, total, seed=seed) == ranked
         full = app.run_prescription_simulation(detail, total, seed=seed, full_distribution=True)
         generate, bounds = app._random_prescription_generator(fit["schedules"], seed)
+        standalone = app.run_monte_carlo(len(rows), ranked["observed_SD_Gy"], 1.5,
+                                         start, stop, .25, objective, total, seed=seed, bounds=bounds)
+        assert standalone == ranked
         rng = np.random.default_rng(seed)
         assert bounds == {"min_total_dose_Gy": 60, "max_total_dose_Gy": 70,
                           "min_fraction_count": 4, "max_fraction_count": 28}
@@ -888,6 +891,14 @@ def check_complete_report(app, folder):
     assert isclose(recalibration["mean_EQD2_Gy"], retained_mean)
     assert isclose(recalibration["held_out_deviation_Gy"], values[2] - retained_mean)
     assert loo_table.cell(3, 2).text == f"{retained_mean:.2f}"
+    assert loo_table.cell(3, 3).text == f"{recalibration['sample_SD_Gy']:.2f}"
+    assert "gradients from the lower bound" in text and "mean BED" in text
+    assert document.tables[3].cell(0, 2).text == "Dq shift (%)"
+    manual = app.run_monte_carlo(4, 3.0, 1.5, 0, 5, .5, samples=6, full_distribution=True)
+    assert {k: manual[k] for k in app.SIMULATION_BOUND_KEYS} == app.DEFAULT_SIMULATION_BOUNDS
+    app.export_simulation_csv(folder / "simulation.csv", manual)
+    data = (folder / "simulation.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert "p_value" in data[0] and len(data) == 9
     pdf = app.export_complete_report(completed_detail, folder / "report.pdf", "PDF", [1, 2])
     assert pdf.read_bytes().startswith(b"%PDF") and pdf.stat().st_size > 10000
     tex = app.export_complete_report(completed_detail, folder, "LaTeX")
@@ -1031,6 +1042,16 @@ def check_clinical_evaluation(app, folder):
                                (study["cluster"], [2.44776042, 44.75428571, 18.28376885])):
         np.testing.assert_allclose([observed["rd_span"], observed["lq_span"], observed["lq_rd_span_ratio"]],
                                    expected, atol=1e-6)
+    pair = dict(app.clinical_comparison(study, [3, 7]))
+    assert pair["RD EQD2 span"] == "0.49 Gy" and "0.40 percentage points" in pair["LTC"]
+    pair = dict(app.clinical_comparison(study, [1, 5]))
+    assert pair["RD EQD2 span"] == "0.46 Gy" and "1.50 percentage points" in pair["LTC"]
+    cluster_stats = dict(app.clinical_comparison(study, study["cluster"]["indices"]))
+    assert cluster_stats["LQ/RD span ratio"] == "18.3×"
+    assert app.clinical_comparison(study, [1]) == []
+    aligned = {row["metric"]: row for row in app.comparison_summary(study_detail)}
+    np.testing.assert_allclose([aligned["BED mean (Gy)"][k] for k in ("rd", "lq")],
+                               [161.86, 201.04], atol=.005)
     summary = dict(app.clinical_basic_summary(study))
     assert summary["LQ EQD2 span"] == "49.85 Gy" and summary["LQ-to-RD EQD2 span ratio"] == "6.6×"
     assert summary["Cluster LQ EQD2 span"] == "44.75 Gy" and summary["Cluster LQ-to-RD EQD2 span ratio"] == "18.3×"
@@ -1454,7 +1475,10 @@ def check_gui(app, db_path, result):
                     "Prescriptions", "Results", "p-value test",
                 ]
                 p_value_page = workspace_tabs.tabs()[2]
-                assert workspace_tabs.tab(p_value_page, "state") == "disabled"
+                assert workspace_tabs.tab(p_value_page, "state") == "normal"
+
+                test_panel = root.nametowidget(p_value_page)
+                assert test_panel.sampling_options()["bounds"] == app.DEFAULT_SIMULATION_BOUNDS
 
                 def menu_item(label, parent=root):
                     for menu in children(parent):
@@ -1595,7 +1619,27 @@ def check_gui(app, db_path, result):
                 assert optimize_all.instate(["!selected", "!alternate"])
                 assert all(prescriptions.set(row, "include") == "☐" for row in prescriptions.get_children())
                 assert optimize.instate(["disabled"])
+                assert menu_state("p-value test") == "normal"
+                workspace_tabs.select(p_value_page)
+                root.update_idletasks()
+                test_button = button("Run simulation", test_panel)
+                totals, seed_entry = [w for w in test_button.master.winfo_children()
+                                      if isinstance(w, ttk.Entry)]
+                manual = next(w for w in children(test_panel) if isinstance(w, ttk.Checkbutton)
+                              and w.cget("text") == "Enter reference values manually")
+                assert manual.instate(["selected"])
+                inputs = [w for w in children(manual.master) if isinstance(w, ttk.Entry)]
+                root.setvar(inputs[-1].cget("textvariable"), "2.96")
+                root.setvar(totals.cget("textvariable"), "11")
+                test_button.invoke()
+                assert button("Export Monte Carlo CSV…", test_panel).instate(["!disabled"])
+                root.setvar(totals.cget("textvariable"), "1000000")
+                assert not results.get_children() and seed_entry.get() == "0"
+                workspace_tabs.select(notebook.master)
                 optimize_all.invoke()
+                assert manual.instate(["!selected"])
+                assert test_panel.sampling_options()["bounds"] == app._prescription_set_bounds(
+                    app.PROSTATE_SET["prescriptions"])
                 assert all(prescriptions.set(row, "include") == "☑" for row in prescriptions.get_children())
                 assert optimize.instate(["!disabled"])
                 root.update_idletasks()
@@ -1701,20 +1745,28 @@ def check_gui(app, db_path, result):
                 )
                 readout = next(w for w in children(monte_carlo_results) if isinstance(w, ttk.Label))
                 root.update_idletasks()
-                assert monte_carlo_results.winfo_rootx() < bounds_editor.winfo_rootx()
-                assert monte_carlo_results.winfo_rooty() == bounds_editor.winfo_rooty()
-                assert monte_carlo_results.winfo_rooty() > button("Run simulation", test_panel).winfo_rooty()
+                for geometry in ("1100x780", "1440x1040"):
+                    root.geometry(geometry)
+                    root.update_idletasks()
+                    assert bounds_editor.winfo_rooty() >= test_button.winfo_rooty() + test_button.winfo_height()
+                    assert monte_carlo_results.winfo_rooty() >= bounds_editor.winfo_rooty() + bounds_editor.winfo_height()
+                    for control in bounds_editor.winfo_children():
+                        if isinstance(control, (ttk.Button, ttk.Label)):
+                            assert control.winfo_width() >= control.winfo_reqwidth()
+                            assert control.winfo_x() + control.winfo_width() <= bounds_editor.winfo_width()
+                assert float(calibration["Mean gradient, lower bound to optimum (Gy/Gy)"]) < 0
+                assert float(calibration["Mean gradient, optimum to upper bound (Gy/Gy)"]) > 0
                 assert not any(
                     isinstance(w, ttk.LabelFrame) and w.cget("text") == "Monte Carlo sampling bounds"
                     for w in children(settings)
                 )
                 fields = [w for w in bounds_editor.winfo_children() if isinstance(w, ttk.Entry)]
                 original_bounds = [entry.get() for entry in fields]
+                assert list(map(float, original_bounds)) == [38, 80, 4, 44]
                 for entry, value in zip(fields, ("42.5", "87.5", "5", "37"), strict=True):
                     root.setvar(entry.cget("textvariable"), value)
                 total_sets, seed = [
-                    w for w in children(test_panel) if isinstance(w, ttk.Entry)
-                    and w.master is not bounds_editor
+                    w for w in test_button.master.winfo_children() if isinstance(w, ttk.Entry)
                 ]
                 assert total_sets.get() == "1000000" and seed.get() == "0"
                 total_sets.delete(0, "end")
@@ -1803,7 +1855,7 @@ def check_gui(app, db_path, result):
                 ):
                     _, tree, entry = view(app.PROSTATE_SET_NAME)
                     assert not results.get_children() and button("Analysis…").instate(["disabled"])
-                    assert workspace_tabs.tab(p_value_page, "state") == "disabled"
+                    assert workspace_tabs.tab(p_value_page, "state") == "normal"
                     assert float(entry.get()) == 2.2 and tree.set("0", "include") == "☐"
                     _, tree, entry = view(other_name)
                     assert float(entry.get()) == 3.1 and tree.set("0", "include") == "☐"
@@ -2490,6 +2542,18 @@ def run_checks(report_path, include_gui=True):
             check_complete_report(app, folder)
             passed("Complete Word, PDF, and LaTeX reports with calculated robustness and prescription simulation")
             robustness = app.run_robustness(details)
+            profile = dict(app.profile_summary(details))
+            np.testing.assert_allclose(
+                [profile["Calibration span (Gy)"],
+                 profile["Mean gradient, lower bound to optimum (Gy/Gy)"],
+                 profile["Mean gradient, optimum to upper bound (Gy/Gy)"]],
+                [.793426, -.396842, .352535], atol=2e-5)
+            np.testing.assert_allclose([row["D_q_change_percent"] for row in
+                                        robustness["alpha_beta_sensitivity"]], [-21.269, 0, 28.483], atol=.002)
+            np.testing.assert_allclose(
+                [robustness["ranges"]["min_D_q_Gy"], robustness["ranges"]["max_D_q_Gy"],
+                 robustness["held_out_RMSE_Gy"]], [3.3141, 3.7641, 3.4227], atol=.0001)
+            assert robustness["within_two_SD"] == 9
             assert len(robustness["leave_one_out"]) == len(prostate["prescriptions"])
             for extension in app.IMAGE_FORMATS.values():
                 app.export_dispersion_plot(details, folder / ("dispersion" + extension), ppi=72)

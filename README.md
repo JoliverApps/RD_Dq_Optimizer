@@ -36,9 +36,9 @@ python rd_eqd2_optimizer.py
 1. Select a prescription set in the sidebar. The app includes a ten-prescription prostate preset. Use **New set** or **Import…** to work with your own prescriptions.
 2. In **Prescriptions**, check the schedules to include and enter a positive α/β for each selected set.
 3. Set the search interval and objective in **Optimization settings**, then click **Run optimization**.
-4. Open **Results → EQD2 dispersion** for the plot, per-prescription values, and summary statistics. Prescriptions are expressed as $(D,n)$, with total dose $D$ in Gy and $n$ fractions. Dose per fraction is $d=D/n$.
-5. Open **Robustness** for the calibration range, leave-one-out robustness, and sensitivity to α/β. **Clinical evaluation** plots a logistic regression fit across the displayed RD EQD2 range and reports BED₅₀, EQD2₅₀, and γ₅₀ when a positive midpoint can be estimated.
-6. Open **p-value test** to run the Monte Carlo test. Set the total number of sets and the random seed, then click **Run simulation**.
+4. Open **Results → EQD2 dispersion** for per-prescription values and side-by-side RD and LQ statistics. In **Clinical evaluation → Observations**, select any two or more rows to compare dose per fraction, EQD2 and local control. Prescriptions are expressed as $(D,n)$, with total dose $D$ in Gy and $n$ fractions. Dose per fraction is $d=D/n$.
+5. Open **Robustness** for the calibration span and its signed mean gradients, leave-one-out means and sample SDs, and changes in Dq with α/β. **Clinical evaluation** plots a logistic regression fit across the displayed RD EQD2 range and reports BED₅₀, EQD2₅₀, and γ₅₀ when a positive midpoint can be estimated.
+6. Open **p-value test** anytime. Sampling starts at 1–100 Gy and 1–100 fractions. Selecting a set loads its bounds. The test can fit the reference automatically or use a manually supplied N, α/β and EQD2 sample SD. Set M and the random seed, then click **Run simulation**.
 7. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the Monte Carlo p-value test, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
 
 ## Documentation
