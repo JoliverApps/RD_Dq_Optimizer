@@ -52,7 +52,7 @@
 
   <h2 class="rule" id="quick-start">1. Run your first fit</h2>
   <ol>
-    <li>In the <strong>Prescription sets</strong> sidebar, check <strong>Prostate — 10 prescriptions</strong>.
+    <li>In the <strong>Prescription sets</strong> sidebar, select <strong>Prostate — 10 prescriptions</strong>.
       Open its tab under <strong>Prescriptions</strong> and check <strong>Include all prescriptions</strong>.</li>
     <li>Use <strong>α/β (Gy)</strong> = 1.5 and the default <strong>Optimization settings</strong>.
       Select the sum of squared deviations objective with search start 0.001 Gy, end 50 Gy, step 0.001 Gy,
@@ -94,8 +94,8 @@
       Fill in α/β if the file leaves it blank, then click <strong>Save prescription set</strong>.</li>
   </ol>
   <pre>name,total_gy,fractions,prescriptions_set,alpha_beta,is_reference,local_control_pct
-Conventional,78,39,Example,1.5,1,91.6
-Hypofractionated,70,28,Example,1.5,0,99.4
+Conventional,78,39,Example,1.5,1,98.3
+Hypofractionated,70,28,Example,1.5,0,99.6
 Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <table>
     <thead><tr><th scope="col">Column</th><th scope="col">What to enter</th></tr></thead>
@@ -108,9 +108,9 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   </table>
 
   <h3 id="included-rows">Choose the rows to fit</h3>
-  <p>The sidebar checkbox selects a set for optimization. In that set's <strong>Prescriptions</strong>
-    tab, the <strong>Include</strong> checkboxes select individual rows. Include at least two per checked
-    set. Use <strong>Include all prescriptions</strong> to check or clear all rows in the viewed set.
+  <p>Select one set at a time in the sidebar. In its <strong>Prescriptions</strong> tab, the
+    <strong>Include</strong> checkboxes select individual rows. Include at least two prescriptions.
+    Use <strong>Include all prescriptions</strong> to check or clear all rows in the selected set.
     Edit <strong>α/β (Gy)</strong> in that tab and use <strong>Save α/β</strong> to keep the value for later sessions.</p>
   <p>To change the comparison line in <a href="#dispersion">EQD2 dispersion</a>, click
     <strong>Edit set</strong> and select a row in the <strong>Reference</strong> column, then save.
@@ -131,8 +131,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Set <strong>Profile tolerance (%)</strong> to control the reported bounds around the selected fit.
       The tolerance is applied to sample SD for SSE or SD optimization, and to EQD2 range for range
       optimization. The default is 5%.</li>
-    <li>Click <strong>Run optimization</strong> or press <strong>Ctrl+R</strong>. Each checked set is fitted
-      independently. For longer runs, <strong>Cancel</strong> or <strong>Esc</strong> requests a stop
+    <li>Click <strong>Run optimization</strong> or press <strong>Ctrl+R</strong> to fit the selected set.
+      For longer runs, <strong>Cancel</strong> or <strong>Esc</strong> requests a stop
       at the next calculation checkpoint.</li>
   </ol>
   <p>Enter α/β as a positive value. Positive candidate <em>q</em> uses that value for a standard
@@ -143,7 +143,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
 
   <h2 class="rule" id="results">4. Read the calibration and dose comparisons</h2>
   <p>The <strong>Calibration summary</strong> shows the chosen α/β, fitted D<sub>q</sub>, objective value,
-    mean EQD2, sample SD, relative SD (RSD), trend measure η, range, and profile bounds for each set.
+    mean EQD2, sample SD, relative SD (RSD), trend measure η, range, and profile bounds for the selected set.
     RSD describes the scatter about the mean. η is the absolute change in the fitted EQD2 trend
     across the observed dose-per-fraction span, expressed relative to mean EQD2.</p>
   <h3 id="profile">Optimization profile</h3>
@@ -172,6 +172,8 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <a href="#robustness">robustness</a>, or <a href="#exports">export options</a>.</p>
 
   <h2 class="rule" id="clinical">5. Compare observed local tumor control</h2>
+  <p>The prostate preset includes five-year local tumor control for eight prescriptions.
+    The PROFIT (60, 20) value is an approximate five-year local progression-free estimate of 92%.</p>
   <ol>
     <li><a href="#edit-sets">Enter observed outcomes</a> in the prescription set editor, or
       <a href="#import-csv">import them</a> in <code>local_control_pct</code>. Check the rows you want
@@ -223,8 +225,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   </ol>
   <h2 class="rule" id="simulation">7. Run the p-value test</h2>
   <ol>
-    <li>Open <strong>Results → p-value test</strong> to run the Monte Carlo test. It draws new total doses and integer fraction counts
-      independently and uniformly within their observed ranges. Enter the total number of sets
+    <li>After optimization, open the <strong>p-value test</strong> tab next to <strong>Results</strong>.
+      Set the minimum
+      and maximum for total dose <em>D</em> and integer fraction count <em>n</em> independently.
+      Use <strong>Set to prescription set bounds</strong> to restore the ranges of the included prescriptions.</li>
+    <li>Enter the total number of sets
       <strong>(M)</strong>, including the observed set, and a nonnegative <strong>Seed</strong>.
       The defaults are 1,000,000 total sets and seed 0. Click <strong>Run simulation</strong>.</li>
     <li>Read the number of sets with an optimized EQD2 sample SD at or below the observed SD,
@@ -264,7 +269,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     is a 7 × 5.3 in PDF at 600 ppi, with Computer Modern and no cropping.</p>
   <h3 id="export-data">Export tables or a reusable prescription set</h3>
   <ul>
-    <li><strong>File → Export results…</strong> exports tables for the current or all optimized sets
+    <li><strong>File → Export results…</strong> exports tables for the optimized set
       in CSV, Excel, TSV, JSON, or LaTeX. Include the optimization grid and calculated robustness
       results as needed. The clinical tables include the logistic regression fit summary when outcomes are
       present. Completed p-value test summaries and any generated SDs are included for their sets.</li>
@@ -289,9 +294,9 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <table>
     <thead><tr><th scope="col">What you see</th><th scope="col">What to check</th></tr></thead>
     <tbody>
-      <tr><td><strong>Run optimization</strong> is disabled</td><td>Check a set in the sidebar and
-        <a href="#included-rows">include at least two rows</a> in each checked set.</td></tr>
-      <tr><td>Results are cleared after an edit</td><td>Changes to selected sets, inputs, or search settings
+      <tr><td><strong>Run optimization</strong> is disabled</td><td>Select a set in the sidebar and
+        <a href="#included-rows">include at least two rows</a> in it.</td></tr>
+      <tr><td>Results are cleared after an edit</td><td>Changes to the selected set, inputs, or search settings
         invalidate the old fit. Click <strong>Run optimization</strong> again.</td></tr>
       <tr><td>The search grid has too many points</td><td>Increase <strong>Search step (Gy)</strong>
         or narrow the <a href="#optimization">search interval</a>.</td></tr>
