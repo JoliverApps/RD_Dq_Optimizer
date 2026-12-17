@@ -56,7 +56,7 @@
       Open its tab under <strong>Prescriptions</strong> and check <strong>Include all prescriptions</strong>.</li>
     <li>Use <strong>α/β (Gy)</strong> = 1.5 and the default <strong>Optimization settings</strong>.
       Select the sum of squared deviations objective with search start 0.001 Gy, end 50 Gy, step 0.001 Gy,
-      and profile tolerance 5%.</li>
+      and profile tolerance 5%. To match the manuscript grid exactly, change the search start to 0 Gy.</li>
     <li>Click <strong>Run optimization</strong>. When <strong>Results</strong> opens, check the
       <strong>Calibration summary</strong>. This example gives D<sub>q</sub> ≈ 3.4833 Gy, a mean RD EQD2
       of 75.59 Gy, and a sample standard deviation of 2.96 Gy.</li>
@@ -163,8 +163,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     for RD and LQ BED and EQD2 by schedule. Prescriptions are represented as
     (<var>D</var>, <var>n</var>), with total dose <var>D</var> in Gy and <var>n</var> fractions.
     The table also gives the calculated dose per fraction <var>d</var> = <var>D</var>/<var>n</var>.
-    Open <strong>Summary &amp; trends</strong> for RD descriptors, mean, sample SD, RSD,
-    EQD2 range, and the least-squares trend.
+    Open <strong>Summary &amp; trends</strong> to compare RD and LQ side by side, including EQD2 and BED means, sample SDs, spans and RSDs, along with the fitted EQD2 equations and trend increments.
     The LQ comparison uses the fitted branch's signed α/β, with the entered positive value used
     at D<sub>q</sub> = 0. A signed α/β of −2 Gy gives <strong>N/A</strong> for LQ EQD2.
     At D<sub>q</sub> = 0 the RD sensitization rate is also shown as <strong>N/A</strong>.</p>
@@ -179,8 +178,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       <a href="#import-csv">import them</a> in <code>local_control_pct</code>. Check the rows you want
       to include and run the optimization.</li>
     <li>Open <strong>Observations</strong> within <strong>Clinical evaluation</strong> to see
-      the recorded percentage paired with each prescription's RD EQD2, identified by its total dose
-      and fraction count.</li>
+      the recorded percentage alongside dose per fraction and both models’ EQD2 and BED. Select two or more rows to compare dose per fraction, EQD2 spans and the difference in local control in percentage points. Click <strong>Select cluster</strong> to compare the observations enclosed in the plot rectangle. Selections leave the calibration unchanged. The selected rows and comparison are included in <a href="#export-data">Export results</a>.</li>
     <li>Open <strong>Results → Clinical evaluation → Analysis</strong> and choose the
       <strong>Optimized set</strong>. Review the observation count, means, ranges, and, when defined,
       the fitted linear trend and R².</li>
@@ -209,7 +207,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <h3>Calibration range</h3>
   <p>Open <strong>Results → Robustness → Calibration range</strong> for the optimum and the
     lower and upper D<sub>q</sub> bounds at the selected profile tolerance. The table uses the
-    current fit and shows the sample SD or EQD2 range at the optimum and at the tolerance.</p>
+    current fit and shows the sample SD or EQD2 range at the optimum and at the tolerance. The span is the distance between crossings. The mean gradients follow increasing <em>q</em> from the lower crossing to the minimum and then to the upper crossing. A missing crossing gives N/A on that side.</p>
   <h3 id="sensitivity">Leave-one-out robustness and sensitivity to α/β</h3>
   <ol>
     <li>In <strong>Results → Robustness</strong>, select the <strong>Optimized set</strong>.
@@ -217,30 +215,23 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       <strong>Run robustness analysis</strong>.</li>
     <li>Open <strong>Leave-one-out robustness</strong> for a set with at least three included
       prescriptions. Each row gives the refitted D<sub>q</sub> after one prescription is omitted,
-      the retained mean RD EQD2 and the omitted prescription's deviation at that fit.
+      the retained mean RD EQD2, sample SD, RSD and η, together with the omitted EQD2 and its signed deviation. Scroll right for the error in SD units and as a percentage of the retained mean.
       The summary gives the held-out RMSE, the number within two sample SDs, and the largest
       standardized deviation when defined.</li>
     <li>Open <strong>Sensitivity to α/β</strong> to compare D<sub>q</sub> and EQD2 statistics across
-      the α/β values you entered.</li>
+      the α/β values you entered. Changes in D<sub>q</sub> are shown in Gy and as a percentage of the primary fit’s magnitude.</li>
   </ol>
   <h2 class="rule" id="simulation">7. Run the p-value test</h2>
   <ol>
-    <li>After optimization, open the <strong>p-value test</strong> tab next to <strong>Results</strong>.
-      Set the minimum
-      and maximum for total dose <em>D</em> and integer fraction count <em>n</em> independently.
-      Use <strong>Set to prescription set bounds</strong> to restore the ranges of the included prescriptions.</li>
-    <li>Enter the total number of sets
-      <strong>(M)</strong>, including the observed set, and a nonnegative <strong>Seed</strong>.
-      The defaults are 1,000,000 total sets and seed 0. Click <strong>Run simulation</strong>.</li>
-    <li>Read the number of sets with an optimized EQD2 sample SD at or below the observed SD,
-      including the observed set, and the lower-tail fraction <em>p</em> = B/M.
-      The rank calculation refits cases that require it under the original optimization settings.
-      Use <strong>Cancel</strong> in the progress window to stop the run.</li>
+    <li>Open <strong>p-value test</strong> at any time. Set the total number of sets <strong>M</strong> (including the reference) and the random seed. The defaults are 1,000,000 and 0.</li>
+    <li>Sampling starts at 1–100 Gy and 1–100 fractions. Selecting a set or changing its checked rows fills in their ranges. Edit any bound or use <strong>Set to prescription set bounds</strong> and <strong>Use 1 to 100</strong> to switch ranges.</li>
+    <li>With at least two included prescriptions the test fits the reference automatically when needed. To work independently, choose <strong>Enter reference values manually</strong> and supply the set size N, α/β and reference EQD2 sample SD in Gy. This mode is automatic with fewer than two rows. Use the same objective, search range and step that produced the reference SD.</li>
+    <li>Click <strong>Run simulation</strong>. Below the bounds, read the number of generated sets meeting the SD criterion, B including the reference, and the lower-tail p-value B/M. For two runs on the same selected set with different bounds and the same M and seed, the previous result and larger p-value also appear.</li>
+    <li>Use <strong>Export Monte Carlo CSV…</strong> for the last displayed run. Manual results remain separate from the fit used for the <a href="#report">complete report</a>.</li>
   </ol>
   <p>Choose <strong>Fit all generated sets for SD export</strong> to obtain the minimum, median,
     and individual SDs for the generated distribution. This mode refits every generated set and
-    can take considerably longer. Use <a href="#export-data">Export results</a> to save the values
-    or <a href="#report">Export complete report</a> to include the summary.</p>
+    can take considerably longer. The Monte Carlo CSV then includes each fitted SD.</p>
 
   <h2 class="rule" id="exports">8. Save plots, data, and reports</h2>
   <h3 id="save-plots">Save or print a figure</h3>

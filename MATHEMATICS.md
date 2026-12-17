@@ -179,7 +179,9 @@ These quantities describe the selected prescription distribution.
 
 ### Robustness
 
-Leave-one-out recalibration omits each prescription in turn. At the refitted Dq, the held-out deviation $e_i$ is the omitted prescription's EQD2 minus the mean EQD2 of the retained prescriptions. The app reports the retained-set mean, RSD, trend increment, and held-out deviation for each omission. It summarizes the errors with
+For a profile minimum $m$ at $D_q$ and a tolerance of $V$ percent, the rise to either crossing is $h=mV/100$. Given the nearest lower and upper crossings $L$ and $U$, the span is $U-L$ and the signed mean gradients in order of increasing $q$ are $h/(L-D_q)$ and $h/(U-D_q)$. A missing crossing leaves the corresponding gradient and span undefined. The profile uses sample SD for SSE and SD optimization and EQD2 span for range optimization. The leave-one-out limits below are separate from these profile crossings.
+
+Leave-one-out recalibration omits each prescription in turn. At the refitted Dq, the held-out deviation $e_i$ is the omitted prescription's EQD2 minus the mean EQD2 of the retained prescriptions. The app reports the retained-set mean, sample SD, RSD, trend increment, and held-out deviation for each omission. It summarizes the errors with
 
 $$
 \mathrm{RMSE}_{\mathrm{LOO}}=\sqrt{\frac{1}{N}\sum_{i=1}^{N}e_i^2}.
@@ -191,7 +193,7 @@ The agreement summary counts deviations within two retained-set sample SDs. It a
 
 The Monte Carlo test compares the sample EQD2 SD after refitting $D_q$ with the original $\alpha/\beta$ input, search interval, grid step, and optimization objective. Count the $B$ sets with fitted SD at or below the observed SD among $M$ sets, including the observed set. The lower-tail fraction is $p=B/M$.
 
-Generate $M-1$ independent sets, each with as many prescriptions as the selected set. Sample total dose uniformly from the continuous interval between the selected total-dose extrema and fraction count independently and uniformly from the integers between the selected fraction-count extrema. By default, $M=1{,}000{,}000$ and the random seed is 0.
+Generate $M-1$ independent sets of size $N$. The reference sample SD, $N$ and $\alpha/\beta$ can be entered directly or obtained from the selected prescriptions. Sample total dose uniformly from the specified continuous interval and fraction count independently and uniformly from the inclusive integer bounds. Both ranges start at 1–100 and can be set to the observed extrema. By default, $M=1{,}000{,}000$ and the random seed is 0.
 
 The rank calculation uses conservative SD bounds between trial values to exclude sets that cannot reach the observed dispersion. For SSE and SD objectives, an original grid point below the threshold also certifies inclusion. The remaining sets use the original optimizer. Select **Fit all generated sets for SD export** to calculate each fitted SD and report the minimum and median in Gy.
 
