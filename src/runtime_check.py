@@ -2274,6 +2274,7 @@ def check_gui(app, db_path, result):
                         app.DEFAULT_Q_START,
                         app.DEFAULT_Q_END,
                         float(step_entry.get()),
+                        solver="grid",  # The desktop test selected Full grid search above.
                     )["sets"][0]
                 )["reference"]
                 assert abs(float(reference_entry.get()) - expected) < 1e-8
