@@ -140,7 +140,7 @@ def check_signed_model(app, folder):
     for n in (10, 20, 30, 39, 50):
         dose = float(mp.findroot(lambda d, n=n: n * effect(d) - 39 * effect(2), (0, 20)))
         synthetic.append((f"Schedule {n}", n * dose, n))
-    for method in app.OPTIMIZATION_METHODS:
+    for method in app.OBJECTIVES:
         fitted = app.analyze(ab, -20, 20, 0.02, synthetic, method=method)
         np.testing.assert_allclose(fitted["q"][fitted["idx"]], q, atol=2e-6, rtol=0)
         assert fitted["ab"] == ab and fitted["signed_ab"] == -ab
@@ -791,7 +791,7 @@ def check_prescription_simulation(app):
     total, seed = 18, 45
     assert app.DEFAULT_SIMULATION_SETS == 1_000_000
     assert app.DEFAULT_SIMULATION_SEED == 0
-    for objective, bounds in (("sse", (-7, 7)), ("sd", (0, 7)), ("range", (-7, 0))):
+    for objective, bounds in (("sse", (-7, 7)), ("sse", (0, 7)), ("range", (-7, 0))):
         start, stop = bounds
         fit = app.analyze(1.5, start, stop, .25, rows, method=objective)
         detail = app.build_analysis({"name": "Multiple fraction counts", "result": fit})
@@ -1532,8 +1532,19 @@ def check_gui(app, db_path, result):
                     w
                     for w in children(settings)
                     if isinstance(w, ttk.Entry)
-                    and w.grid_info().get("row") == 5
+                    and w.grid_info().get("row") == 9
                 )
+                combos = [w for w in children(settings) if isinstance(w, ttk.Combobox)]
+                axis = next(w for w in combos if "Dq (Gy)" in w["values"])
+                solver = next(w for w in combos if "Bounded Brent" in w["values"])
+                axis.set("r (dimensionless)")
+                solver.set("Bounded Brent")
+                root.update_idletasks()
+                assert step_entry.instate(["disabled"])
+                axis.set("Dq (Gy)")
+                solver.set("Full grid search")
+                root.update_idletasks()
+                assert step_entry.instate(["!disabled"])
                 root.setvar(step_entry.cget("textvariable"), "0.05")
                 optimize = button("Run optimization")
                 root.update_idletasks()
@@ -2383,13 +2394,13 @@ def run_checks(report_path, include_gui=True):
             np.testing.assert_allclose(symbolic, result["eqd2"][i], rtol=1e-10)
             passed("SymPy lambdify and NumPy runtime")
 
-            sd_fit = app.analyze(1.5, 0.01, 50, 0.01, app.PROSTATE_SET["prescriptions"], method="sd")
-            np.testing.assert_allclose(
-                sd_fit["q"][sd_fit["idx"]], result["q"][i], atol=2e-5, rtol=0
-            )
+            assert set(app.OBJECTIVES) == {"sse", "range"}
+            for solver in app.SOLVERS:
+                checked = app.analyze(1.5, 0., .999, .0001, app.PROSTATE_SET["prescriptions"], coordinate="r", solver=solver)
+                np.testing.assert_allclose(checked["q"][checked["idx"]], result["q"][i], atol=.002 if solver=="grid" else 2e-5)
             range_fit = app.analyze(1.5, 0.01, 50, 0.01, app.PROSTATE_SET["prescriptions"], method="range")
             assert np.isfinite(range_fit["spread"][range_fit["idx"]])
-            passed("SSE, SD, and range optimization")
+            passed("SSE and range optimization with fixed alpha-beta")
             check_signed_model(app, folder)
             passed(
                 "Q-selected branches, zero limit, independent hazard integration, storage and exports"

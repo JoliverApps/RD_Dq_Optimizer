@@ -41,6 +41,21 @@ python rd_eqd2_optimizer.py
 6. Open **p-value test** anytime. Sampling starts at 1–100 Gy and 1–100 fractions. Selecting a set loads its bounds. The test can fit the reference automatically or use a manually supplied N, α/β and EQD2 sample SD. Set M and the random seed, then click **Run simulation**.
 7. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the Monte Carlo p-value test, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
 
+## One-dimensional optimization
+
+The prescription set supplies the fixed α/β magnitude. Select **Dq** or **r** as the search coordinate. The sign follows the branch and negative values are supported. Each coordinate retains its own bounds and step. Both SSE and range are available. Sample SD remains a reported statistic and determines the SSE profile tolerance.
+
+- **Full grid search** returns a grid point, including endpoints and zero when in bounds.
+- **Grid + Brent** refines sampled minima. Use this to reproduce the refined prostate fit of 3.4833 Gy at α/β = 1.5 Gy.
+- **Bounded Brent** assumes one minimum per sign branch. A separate display mesh supplies the plot. Check the result against a grid if the profile has several minima.
+
+The desktop and command line default to full grid search. Existing Python calls that omit the solver retain refinement. The same search settings carry through to refits and Monte Carlo comparisons.
+
+```sh
+python rd_eqd2_optimizer.py --batch --ab 1.5 --coordinate dq --solver hybrid --objective sse
+python rd_eqd2_optimizer.py --batch --ab 1.5 --coordinate r --r-start -1 --r-end 0.999 --r-step 0.001 --solver grid --objective range
+```
+
 ## Documentation
 
 - Open **Help → Manual** or press **F1** for the embedded offline guide. It covers prescription setup, optimization, result interpretation, figure settings, exports, and batch mode. You can also download [manual.html](rd_optimizer_help/manual.html) and open it in a browser.

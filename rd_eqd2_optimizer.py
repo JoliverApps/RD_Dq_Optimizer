@@ -686,7 +686,7 @@ def grid_values(start, stop, step):
     stop = float(stop)
     step = float(step)
     if not all(np.isfinite(x) for x in (start, stop, step)) or step <= 0 or stop < start:
-        raise ValueError("Use finite q start <= q end and a positive step.")
+        raise ValueError("Use finite start <= end and a positive step.")
     intervals = (stop - start) / step
     if not math.isfinite(intervals) or intervals > 200000:
         raise ValueError("Over 200,000 grid points; increase step.")
@@ -704,15 +704,13 @@ def grid_values(start, stop, step):
     return a
 
 
-OPTIMIZATION_METHODS = {
+OBJECTIVES = {
     "sse": "EQD2 sum of squared deviations (SSE)",
-    "sd": "EQD2 standard deviation (SD)",
     "range": "EQD2 range (max − min)",
 }
 
 DEFAULT_PLOT_TITLES = {
     "sse": "RD EQD2 minimization profile (sum of squared deviations)",
-    "sd": "RD EQD2 minimization profile (sample standard deviation)",
     "range": "RD EQD2 minimization profile (range)",
 }
 
@@ -790,7 +788,6 @@ DEFAULT_PLOT_SETTINGS = {
 
 PLOT_Y_LABELS = {
     "sse": r"Sum of squared deviations (Gy$^2$)",
-    "sd": "Sample standard deviation (Gy)",
     "range": "EQD2 range (Gy)",
 }
 PLOT_Q_LABEL = r"Search parameter $q$ (Gy)"
@@ -969,26 +966,103 @@ def _evaluate_with_progress(ab, q, schedules, progress=None):
     return np.concatenate(chunks)
 
 
-def _bounded_minimum(objective, left, right, iterations=90, progress=None):
-    """Refine an interior grid minimum using golden-section search (no extra dependency)."""
-    ratio = (math.sqrt(5) - 1) / 2
-    c = right - ratio * (right - left)
-    d = left + ratio * (right - left)
-    fc, fd = objective(c), objective(d)
-    for iteration in range(iterations):
-        _report_progress(progress, iteration / iterations, "Refining the minimum")
-        if fc <= fd:
-            right, d, fd = d, c, fc
-            c = right - ratio * (right - left)
-            fc = objective(c)
-        else:
-            left, c, fc = c, d, fd
-            d = left + ratio * (right - left)
-            fd = objective(d)
-        if right - left < 1e-12 * max(1, abs(left), abs(right)):
-            break
+SOLVERS = {"grid": "Full grid search", "hybrid": "Grid + Brent", "brent": "Bounded Brent"}
+COORDINATES = {"dq": "Dq (Gy)", "r": "r (dimensionless)"}
+
+
+def _as_q(ab, x, coordinate):
+    """Change only the search coordinate. The signed reference magnitude stays fixed."""
+    x = np.asarray(x, dtype=float)
+    if coordinate == "dq":
+        return x
+    if coordinate != "r" or np.any(~np.isfinite(x)) or np.any(x >= 1):
+        raise ValueError("Use finite r values below 1.")
+    q = .5 * ab * x * (np.abs(x) / (1 - x))
+    if np.any(~np.isfinite(q)) or np.any((q == 0) & (x != 0)):
+        raise ValueError("These r values map outside the numerical range for Dq.")
+    return q
+
+
+def _search_nodes(ab, start, stop, step, coordinate, solver):
+    if solver not in SOLVERS or coordinate not in COORDINATES:
+        raise ValueError("Choose a valid search coordinate and optimization method.")
+    start, stop = float(start), float(stop)
+    if not math.isfinite(start) or not math.isfinite(stop) or start > stop:
+        raise ValueError("Use finite search bounds with start ≤ end.")
+    _as_q(ab, [start,stop], coordinate)
+    if solver == "brent":
+        # Independent display mesh. Only the endpoints and zero participate in fitting.
+        x = np.linspace(start,stop,401)
+        if start < 0 < stop:
+            x = np.append(x,0.)
+        return np.unique(x)
+    return grid_values(start, stop, step)
+
+
+def _bounded_minimum(objective, left, right, iterations=150, progress=None):
+    """Bounded Brent search, retaining the endpoints for monotone objectives."""
+    from scipy.optimize import minimize_scalar
+    if left == right:
+        return left
+
+    def value(x):
+        _report_progress(progress, 0, "Refining the minimum")
+        return objective(float(x))
+
+    result = minimize_scalar(value, bounds=(left,right), method="bounded",
+                             options={"xatol": 1e-12, "maxiter": iterations})
+    if not result.success:
+        raise ValueError(f"Brent refinement failed. {result.message}")
     _report_progress(progress, 1, "Minimum refined")
-    return 0.5 * (left + right)
+    return min((left,float(result.x),right), key=value)
+
+
+def _fit_profile(ab, start, stop, step, schedules, method, coordinate, solver, progress):
+    x = _search_nodes(ab, start, stop, step, coordinate, solver)
+    q = _as_q(ab, x, coordinate)
+    z = _evaluate_with_progress(ab, q, schedules, _progress_span(progress, .02, .40))
+    statistics = _profile_statistics(z)
+    key = "spread" if method == "range" else "sse"
+    scores = statistics[key]
+    idx = int(np.argmin(scores))
+    if solver == "grid" or len(x) == 1:
+        return x, q, z, statistics, idx
+
+    def objective(value):
+        _report_progress(progress, .45, "Minimizing by bounded Brent search")
+        eq = evaluate(ab, _as_q(ab, [value], coordinate), schedules)[0]
+        return _dispersion_value(eq, method)
+
+    if solver == "brent":
+        # The two signs select distinct branches. Always test their common endpoint.
+        cuts = [x[0], x[-1]]
+        if x[0] < 0 < x[-1]:
+            cuts.insert(1, 0.)
+        brackets = list(zip(cuts[:-1], cuts[1:], strict=True))
+        candidates = list(cuts)
+    else:
+        middle = scores[1:-1]
+        left, right = scores[:-2], scores[2:]
+        minima = np.flatnonzero((middle <= left) & (middle <= right)
+                                & ((middle < left) | (middle < right))) + 1
+        brackets = [(x[j-1], x[j+1]) for j in minima]
+        # A coarse grid may put the best node at an endpoint.
+        if scores[0] < scores[1]:
+            brackets.append((x[0], x[1]))
+        if scores[-1] < scores[-2]:
+            brackets.append((x[-2], x[-1]))
+        candidates = [x[idx]]
+    for j,(lo,hi) in enumerate(brackets):
+        _report_progress(progress, .45+.30*j/len(brackets), "Refining candidate minima")
+        candidates.append(_bounded_minimum(objective,float(lo),float(hi)))
+    best = min(candidates, key=objective)
+    if not np.any(x == best):
+        pos = int(np.searchsorted(x, best))
+        x = np.insert(x, pos, best)
+        q = _as_q(ab, x, coordinate)
+        z = np.insert(z, pos, evaluate(ab, [q[pos]], schedules)[0], axis=0)
+        statistics = _profile_statistics(z)
+    return x, q, z, statistics, int(np.searchsorted(x,best))
 
 
 def _profile_bounds(
@@ -1005,7 +1079,7 @@ def _profile_bounds(
 ):
     """Find the profile's tolerance crossings on signed intervals, including zero.
 
-    SSE and SD use sample-SD bounds; range uses range-profile bounds.
+    SSE uses sample-SD bounds. range uses range-profile bounds.
     None indicates no crossing before the search boundary.
     """
     if criterion not in ("sd", "range"):
@@ -1079,46 +1153,24 @@ def _dispersion_value(eqd2, method):
     """Evaluate the selected minimization criterion for one candidate."""
     if method == "range":
         return float(np.ptp(eqd2))
-    if method == "sd":
-        return float(np.std(eqd2, ddof=1))
     return float(np.sum((eqd2 - np.mean(eqd2)) ** 2))
 
 
-def analyze(ab, start, stop, step, schedules, method="sse", bound_pct=5.0, progress=None):
-    """Search q over the selected interval and refine the best interior grid cell.
-
-    SSE and sample SD use the SD profile for tolerance bounds; range uses
-    the range profile. The requested endpoints and zero are retained.
-    """
+def analyze(ab, start, stop, step, schedules, method="sse", bound_pct=5.0, progress=None,
+            *, coordinate="dq", solver="hybrid"):
+    """Fit one descriptor at fixed |α/β|. Preserve refined fits for existing API calls."""
     _report_progress(progress, 0, "Validating optimization inputs")
     bound_pct = float(bound_pct)
     if not math.isfinite(bound_pct) or bound_pct <= 0:
         raise ValueError(
             "Near-optimal profile tolerance must be a positive, finite percentage (e.g., 5)."
         )
-    if method not in OPTIMIZATION_METHODS:
-        raise ValueError(f"Unknown optimization method: {method!r}")
+    if method not in OBJECTIVES:
+        raise ValueError(f"Unknown objective: {method!r}")
     schedules = validate_schedules(schedules)
     ab = validated_alpha_beta(ab)
-    q = grid_values(start, stop, step)
-    z = _evaluate_with_progress(ab, q, schedules, _progress_span(progress, .02, .40))
-    statistics = _profile_statistics(z)
-    objective_key = {"range": "spread", "sd": "sample_sd", "sse": "sse"}[method]
-    idx = int(np.argmin(statistics[objective_key]))
-    if 0 < idx < len(q) - 1:
-
-        def objective(value):
-            row = evaluate(ab, np.array([value]), schedules)[0]
-            return _dispersion_value(row, method)
-
-        refined = _bounded_minimum(objective, float(q[idx - 1]), float(q[idx + 1]),
-                                   progress=_progress_span(progress, .40, .55))
-        # Include the refined minimum in the plotted curve and the exported CSV.
-        if float(q[0]) < refined < float(q[-1]) and abs(refined - q[idx]) > 1e-10:
-            q = np.insert(q, int(np.searchsorted(q, refined)), refined)
-            z = _evaluate_with_progress(ab, q, schedules, _progress_span(progress, .55, .80))
-            statistics = _profile_statistics(z)
-            idx = int(np.argmin(statistics[objective_key]))
+    x, q, z, statistics, idx = _fit_profile(
+        ab, start, stop, step, schedules, method, coordinate, solver, progress)
     dq = float(q[idx])
     profile_measure = "range" if method == "range" else "sd"
     mean = statistics["mean"]
@@ -1151,6 +1203,7 @@ def analyze(ab, start, stop, step, schedules, method="sse", bound_pct=5.0, progr
     _report_progress(progress, 1, "Optimization complete")
     return dict(
         q=q,
+        coordinate=coordinate, solver=solver, search_nodes=x,
         eqd2=z,
         profile_bounds=bounds,
         profile_measure=profile_measure,
@@ -1170,7 +1223,8 @@ def analyze(ab, start, stop, step, schedules, method="sse", bound_pct=5.0, progr
     )
 
 
-def analyze_selected(selections, start, stop, step, method="sse", bound_pct=5.0, progress=None):
+def analyze_selected(selections, start, stop, step, method="sse", bound_pct=5.0, progress=None,
+                     *, coordinate="dq", solver="hybrid"):
     """Optimize each configured prescription set independently at its own α/β.
 
     ``selections`` contain names, alpha_beta values, and selected prescriptions.
@@ -1187,6 +1241,7 @@ def analyze_selected(selections, start, stop, step, method="sse", bound_pct=5.0,
             step,
             record["prescriptions"],
             method=method,
+            coordinate=coordinate, solver=solver,
             bound_pct=bound_pct,
             progress=_progress_span(progress, index / len(selections),
                                     (index + 1) / len(selections),
@@ -1194,7 +1249,7 @@ def analyze_selected(selections, start, stop, step, method="sse", bound_pct=5.0,
         )
         res["reference_prescription"] = reference_schedule(record)
         result_sets.append({"name": record["name"], "id": record.get("id"), "result": res})
-    return {"method": method, "bound_pct": float(bound_pct), "sets": result_sets}
+    return {"coordinate": coordinate, "solver": solver, "method": method, "bound_pct": float(bound_pct), "sets": result_sets}
 
 
 def export(result, folder):
@@ -1213,13 +1268,14 @@ def export(result, folder):
             w.writerow(
                 ["Dq_Gy", "mean_EQD2_Gy", "population_SD_Gy", "range_Gy"]
                 + [f"EQD2_{name}_Gy" for name in names]
-                + ["sample_SD_Gy", "SSE_Gy2", "alpha_beta_Gy"]
+                + ["sample_SD_Gy", "SSE_Gy2", "alpha_beta_Gy", "r"]
             )
+            scanned_r = rd_parameters(r["ab"], r["q"])[0]
             for j, q in enumerate(r["q"]):
                 w.writerow(
                     [q, r["mean"][j], r["sd"][j], r["spread"][j]]
                     + list(r["eqd2"][j])
-                    + [r["sample_sd"][j], r["sse"][j], float(_branch_alpha_beta(r["ab"], q))]
+                    + [r["sample_sd"][j], r["sse"][j], float(_branch_alpha_beta(r["ab"], q)), scanned_r[j]]
                 )
         else:
             header = ["Dq_Gy"]
@@ -1574,7 +1630,9 @@ def draw_range_plot(ax, result):
         return
     settings = normalized_plot_settings(result.get("plot_settings"))
     method = result["method"]
-    metric = {"sse": "sse", "sd": "sample_sd", "range": "spread"}[method]
+    coordinate = datasets[0]["result"].get("coordinate","dq")
+    x_label = r"Search parameter $r$" if coordinate == "r" else PLOT_Q_LABEL
+    metric = {"sse": "sse", "range": "spread"}[method]
     cycle = rcParams["axes.prop_cycle"].by_key().get("color", ["#1f77b4", "#ff7f0e"])
     first_color = settings["curve_color"] or cycle[0]
     palette = [first_color] + [color for color in cycle if to_rgba(color) != to_rgba(first_color)]
@@ -1582,7 +1640,7 @@ def draw_range_plot(ax, result):
     minimum_handle = bounds_handle = None
     summaries = []
     minima = []
-    minimum_label = {"sse": "Min. SSE", "sd": "Min SD", "range": "Min EQD2 range"}[method]
+    minimum_label = {"sse": "Min. SSE", "range": "Min EQD2 range"}[method]
     objective_unit = r"Gy$^2$" if method == "sse" else "Gy"
     for pos, dataset in enumerate(datasets):
         r = dataset["result"]
@@ -1594,7 +1652,7 @@ def draw_range_plot(ax, result):
         # cycle colour when a custom first-curve colour is supplied.
         color_arg = {"color": palette[pos % len(palette)]}
         (line,) = ax.plot(
-            r["q"],
+            r.get("search_nodes", r["q"]),
             values,
             label=label,
             linewidth=settings["line_width"] or DEFAULT_PLOT_SETTINGS["line_width"],
@@ -1606,11 +1664,12 @@ def draw_range_plot(ax, result):
         color = line.get_color()
         bounds_color = settings["bounds_color"] or color
         dq = float(r["q"][i])
+        xfit = float(r.get("search_nodes",r["q"])[i])
         if settings["show_curves"]:
             legend_handles.append(line)
         if settings["show_minimum"]:
             (marker,) = ax.plot(
-                [dq],
+                [xfit],
                 [values[i]],
                 marker="o",
                 linestyle="None",
@@ -1618,7 +1677,7 @@ def draw_range_plot(ax, result):
                 markersize=settings["minimum_size"],
                 color=color,
             )
-            minima.append((dq, values[i]))
+            minima.append((xfit, values[i]))
             if settings["show_curves"] and minimum_handle is None:
                 marker.set_label("Minimum")
                 minimum_handle = marker
@@ -1626,6 +1685,8 @@ def draw_range_plot(ax, result):
                 marker.set_label(label)
                 legend_handles.append(marker)
         lower, upper = r["profile_bounds"]
+        if coordinate == "r" and lower is not None and upper is not None:
+            lower, upper = rd_parameters(r["ab"], [lower, upper])[0]
         if lower is not None and upper is not None and settings["show_bounds"]:
             band = ax.axvspan(lower, upper, alpha=settings["bounds_alpha"], color=bounds_color, zorder=0)
             if bounds_handle is None:
@@ -1636,7 +1697,7 @@ def draw_range_plot(ax, result):
                            alpha=0.7, color=bounds_color, zorder=1)
         if settings["show_summary"]:
             interval = (
-                f"{lower:.3f}–{upper:.3f} Gy"
+                f"{lower:.3f}–{upper:.3f}" + (" Gy" if coordinate=="dq" else " (r)")
                 if lower is not None and upper is not None
                 else "Outside search interval"
             )
@@ -1647,9 +1708,11 @@ def draw_range_plot(ax, result):
                 f"{minimum_label}: {values[i]:.3f} {objective_unit}",
                 f"Profile bounds ({r['bound_pct']:g}%): {interval}",
             ])
+            if coordinate == "r":
+                lines.insert(1, f"r: {xfit:.6g}")
             summaries.append("\n".join(lines))
     axis_font = _plot_font(settings, settings["axis_font"], bold=settings["bold_axis_labels"])
-    ax.set_xlabel(settings["x_label"] or PLOT_Q_LABEL, fontproperties=axis_font)
+    ax.set_xlabel(settings["x_label"] or x_label, fontproperties=axis_font)
     ax.set_ylabel(settings["y_label"] or PLOT_Y_LABELS[method], fontproperties=axis_font)
     if settings["show_title"]:
         ax.set_title(
@@ -2199,9 +2262,12 @@ def profile_summary(a):
          rise / (upper - q) if upper is not None and upper > q else None),
         ("Minimum regions on the sampled profile", minima),
         ("Points tied at the minimum", int(at_min.sum())),
-        ("Search start (Gy)", fit["search_start"]),
-        ("Search end (Gy)", fit["search_end"]),
-        ("Search step (Gy)", fit["search_step"]),
+        ("Parameterization", COORDINATES[fit["coordinate"]]),
+        ("Optimization method", SOLVERS[fit["solver"]]),
+        ("Search start" + (" (Gy)" if fit["coordinate"] == "dq" else ""), fit["search_start"]),
+        ("Search end" + (" (Gy)" if fit["coordinate"] == "dq" else ""), fit["search_end"]),
+        ("Search step" + (" (Gy)" if fit["coordinate"] == "dq" else ""),
+         fit["search_step"] if fit["solver"] != "brent" else "N/A"),
     ]
 
 
@@ -2220,7 +2286,7 @@ def analysis_summary(a):
         ("Dq (Gy)", a["D_q"]),
         ("s (Gy⁻¹)", a["s"]),
         ("r", a["r"]),
-        ("Optimization criterion", OPTIMIZATION_METHODS[a["method"]]),
+        ("Objective function", OBJECTIVES[a["method"]]),
         ("Minimum location", "Search boundary" if a["boundary"] else "Interior"),
         ("Minimum dose per fraction (Gy)", min(p["d_Gy"] for p in a["prescriptions"])),
         ("Maximum dose per fraction (Gy)", max(p["d_Gy"] for p in a["prescriptions"])),
@@ -2337,7 +2403,7 @@ def _simulation_screen(ab, grid, threshold, method):
     padding = threshold * 1e-10 + 1e-9
     upper_threshold = threshold + padding
     lower_threshold = threshold - padding
-    admits_grid_witness = method in ("sse", "sd")
+    admits_grid_witness = method == "sse"
 
     @lru_cache(maxsize=8192)
     def parameters(value):
@@ -2446,13 +2512,15 @@ def run_prescription_simulation(
         samples, seed=seed, bounds=(_prescription_set_bounds(fitted["schedules"])
                                     if bounds is None else bounds),
         full_distribution=full_distribution, progress=progress,
+        coordinate=fitted["coordinate"], solver=fitted["solver"],
         observed_scale=float(np.max(np.abs(fitted["eqd2"][fitted["idx"]]))),
     )
 
 
 def run_monte_carlo(size, observed_sd, ab, start, stop, step, method="sse",
                     samples=DEFAULT_SIMULATION_SETS, *, seed=DEFAULT_SIMULATION_SEED,
-                    bounds=None, full_distribution=False, progress=None, observed_scale=None):
+                    bounds=None, full_distribution=False, progress=None, observed_scale=None,
+                    coordinate="dq", solver="hybrid"):
     """Rank a supplied sample SD without requiring a prescription list or fitted result."""
     if isinstance(size, (bool, np.bool_)) or not isinstance(size, (int, np.integer)) or size < 2:
         raise ValueError("Enter at least two prescriptions per generated set (N).")
@@ -2461,9 +2529,9 @@ def run_monte_carlo(size, observed_sd, ab, start, stop, step, method="sse",
     if not math.isfinite(observed) or observed < 0:
         raise ValueError("Enter a finite, nonnegative reference sample SD in Gy.")
     ab = validated_alpha_beta(ab)
-    if method not in OPTIMIZATION_METHODS:
+    if method not in OBJECTIVES:
         raise ValueError("Select a valid optimization criterion.")
-    grid = grid_values(start, stop, step)
+    grid = _as_q(ab, _search_nodes(ab, start, stop, step, coordinate, solver), coordinate)
     bounds = _validated_simulation_bounds(DEFAULT_SIMULATION_BOUNDS if bounds is None else bounds)
     if (isinstance(samples, (bool, np.bool_)) or not isinstance(samples, (int, np.integer))
             or samples < 2):
@@ -2477,7 +2545,7 @@ def run_monte_carlo(size, observed_sd, ab, start, stop, step, method="sse",
     limits = tuple(bounds[key] for key in SIMULATION_BOUND_KEYS)
     generate = _random_draws(size, np.random.default_rng(seed), limits)
     threshold = (size - 1) * (observed + tolerance)**2
-    screen = None if full_distribution else _simulation_screen(
+    screen = None if full_distribution or solver == "brent" else _simulation_screen(
         ab, grid, threshold, method
     )
     batch_size = min(2048, max(1, 32768 // size))
@@ -2504,8 +2572,10 @@ def run_monte_carlo(size, observed_sd, ab, start, stop, step, method="sse",
                              f"Fitting generated set {first + j + 1:,} of {generated:,}")
             rows = [(f"Simulated {i}", float(D), int(n))
                     for i, (D, n) in enumerate(zip(totals[j], counts[j], strict=True), 1)]
-            fit = analyze(ab, start, stop, step, rows, method=method)
-            sd = float(fit["sample_sd"][fit["idx"]])
+            _, _, _, stats, i = _fit_profile(ab, start, stop, step, validate_schedules(rows),
+                                              method, coordinate, solver,
+                                              _progress_span(progress,(first+j)/generated,(first+j+1)/generated))
+            sd = float(stats["sample_sd"][i])
             hits += int(sd <= observed + tolerance)
             minimum = min(minimum, sd)
             if full_distribution:
@@ -2515,9 +2585,9 @@ def run_monte_carlo(size, observed_sd, ab, start, stop, step, method="sse",
     _report_progress(progress, 1, "Random prescription simulation complete")
     return {
         "input_alpha_beta_Gy": ab,
-        "q_start_Gy": float(start),
-        "q_end_Gy": float(stop),
-        "q_step_Gy": float(step),
+        "coordinate": coordinate, "solver": solver,
+        "search_start": float(start), "search_end": float(stop),
+        "search_step": float(step) if solver != "brent" else None,
         "criterion": method,
         "generated_sets": generated,
         "total_sets": total,
@@ -2561,6 +2631,7 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
     start = float(r.get("search_start", r["q"][0]))
     stop = float(r.get("search_end", r["q"][-1]))
     step = float(r["search_step"]) if "search_step" in r else float(np.median(np.diff(r["q"])))
+    search = {"coordinate": r["coordinate"], "solver": r["solver"]}
     rows = r["schedules"]
     sensitivity_values = [validated_alpha_beta(value) for value in (alpha_beta_values or [
         a["input_alpha_beta"] * 2 / 3, a["input_alpha_beta"], a["input_alpha_beta"] * 4 / 3
@@ -2578,6 +2649,7 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
                 step,
                 subset,
                 method=a["method"],
+                **search,
                 bound_pct=a["bound_pct"],
                 progress=_progress_span(progress, omitted / tasks, (omitted + .8) / tasks,
                                         f"Leave-one-out {omitted + 1} of {loo_count}"),
@@ -2616,6 +2688,7 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
     for index, ab in enumerate(sensitivity_values):
         task = loo_count + index
         fitted = analyze(ab, start, stop, step, rows, method=a["method"], bound_pct=a["bound_pct"],
+                          **search,
                           progress=_progress_span(progress, task / tasks, (task + .8) / tasks,
                                                   f"α/β sensitivity {index + 1} of {len(sensitivity_values)}"))
         detail = build_analysis({"name": a["name"], "result": fitted},
@@ -2637,7 +2710,7 @@ def run_robustness(a, alpha_beta_values=None, progress=None):
                 "boundary": detail["boundary"],
             }
         )
-    # Horizontal-trend calibration uses the same search interval as the optimization.
+    # Horizontal-trend analysis uses the fitted profile, with a separate continuous slope check.
     grid = r["q"]
     doses = np.array([p.dose_per_fraction_gy for p in rows])
     centered = doses - doses.mean()
@@ -2820,8 +2893,9 @@ def export_analysis_tables(a, folder, format="csv", *, include_grid=False):
             ]
     if include_grid:
         result = a["source_result"]
+        reserves = rd_parameters(result["ab"], result["q"])[0]
         tables["optimization_grid"] = [
-            {"q_Gy": float(q), "mean_EQD2_Gy": float(result["mean"][i]),
+            {"q_Gy": float(q), "r": float(reserves[i]), "mean_EQD2_Gy": float(result["mean"][i]),
              "sample_SD_Gy": float(result["sample_sd"][i]), "SSE_Gy2": float(result["sse"][i]),
              "range_Gy": float(result["spread"][i]),
              **{p.name + " EQD2 (Gy)": float(value)
@@ -2998,7 +3072,6 @@ def _results_report_blocks(detail, figures):
     result = detail["source_result"]
     metric, criterion, objective_label = {
         "sse": ("sse", "sum of squared deviations (SSE)", "SSE"),
-        "sd": ("sample_sd", "sample standard deviation", "sample SD"),
         "range": ("spread", "range", "range"),
     }[detail["method"]]
     objective_unit = "Gy²" if metric == "sse" else "Gy"
@@ -3006,7 +3079,8 @@ def _results_report_blocks(detail, figures):
     descriptors = (f"the corresponding RD pair (r, s) = ({detail['r']:.4f}, {detail['s']:.4f} Gy⁻¹)"
                    if detail["s"] is not None else f"the corresponding RD resilience r = {detail['r']:.4f}")
     blocks.append(("text",
-        f"At an input α/β of {detail['input_alpha_beta']:g} Gy, minimizing the {criterion} of RD EQD2 "
+        f"With a fixed α/β magnitude of {detail['input_alpha_beta']:g} Gy, "
+        f"minimizing the {criterion} of RD EQD2 by {SOLVERS[result['solver']]} in {COORDINATES[result['coordinate']]} "
         f"yielded Dq = {detail['D_q']:.4f} Gy, with a minimum of "
         f"{result[metric][result['idx']]:.2f} {objective_unit} and {descriptors}. "
         f"The resulting distribution had a mean EQD2 of {rd['mean']:.2f} Gy, a sample SD of "
@@ -3027,9 +3101,9 @@ def _results_report_blocks(detail, figures):
         f"from the continuous interval {simulation['min_total_dose_Gy']:g} to "
         f"{simulation['max_total_dose_Gy']:g} Gy, and fraction count was independently sampled "
         f"uniformly from the integers {simulation['min_fraction_count']} through "
-        f"{simulation['max_fraction_count']}. Each set used the original trial-q "
-        f"search from {result['search_start']:g} to {result['search_end']:g} Gy in "
-        f"{result['search_step']:g} Gy increments and the same optimization criterion "
+        f"{simulation['max_fraction_count']}. The simulation used the same parameterization, method and objective "
+        f"over {result['search_start']:g} to {result['search_end']:g} "
+        + (f"in increments of {result['search_step']:g} " if result["solver"] != "brent" else "") +
         f"(random seed {simulation['seed']}). "
         f"{simulation['qualifying_generated_sets']:,} of {simulation['generated_sets']:,} generated sets "
         f"had a sample SD at or below the observed SD of {simulation['observed_SD_Gy']:.2f} Gy. "
@@ -3110,7 +3184,7 @@ def _results_report_blocks(detail, figures):
                    f"lower bound to the optimum and from the optimum to the upper bound were "
                    f"{gradients[0]} and {gradients[1]} Gy/Gy, respectively."))
     blocks.append(("figure", figures["profile"],
-        "Optimization profile of RD-derived EQD2 dispersion across candidate q values. "
+        f"Optimization profile of RD-derived EQD2 dispersion across {COORDINATES[result['coordinate']]}. "
         "The marker identifies the minimum and the shading shows the profile bounds when both are available."))
     robust = detail["robustness"]
     held_out = robust["leave_one_out"]
@@ -3400,7 +3474,7 @@ def export_complete_report(
     with tempfile.TemporaryDirectory(prefix=".rd-report-", dir=directory) as scratch:
         scratch = Path(scratch)
         suffix = ".pdf" if latex else ".png"
-        result = {"sets": [{"name": detail["name"], "result": detail["source_result"]}],
+        result = {"coordinate": detail["source_result"]["coordinate"], "sets": [{"name": detail["name"], "result": detail["source_result"]}],
                   "method": detail["method"]}
         figures = {
             "dispersion": scratch / _plot_filename("dispersion", detail, suffix),
@@ -4052,7 +4126,7 @@ PLOT_NAMES = {
 
 def _plot_filename(kind, data, suffix, *, show_lq=True):
     if kind == "profile":
-        metric = {"sse": "SumOfSquaredDeviations", "sd": "SampleStandardDeviation", "range": "Range"}
+        metric = {"sse": "SumOfSquaredDeviations", "range": "Range"}
         name = f"RDEQD2{metric[data['method']]}MinimizationProfile"
     elif kind == "dispersion":
         models = "RDAndLQ" if show_lq and data["models"]["LQ"]["mean"] is not None else "RD"
@@ -4097,7 +4171,8 @@ def plot_output_defaults(kind, data=None, display=None):
     if kind == "profile":
         method = data["method"] if data is not None else "sse"
         style = dict(DEFAULT_PLOT_SETTINGS, title=DEFAULT_PLOT_TITLES[method],
-                     x_label=PLOT_Q_LABEL, y_label=PLOT_Y_LABELS[method])
+                     x_label=(r"Search parameter $r$" if data and data.get("coordinate") == "r"
+                              else PLOT_Q_LABEL), y_label=PLOT_Y_LABELS[method])
     else:
         style = {key: value for key, value in DEFAULT_PLOT_SETTINGS.items()
                  if key not in ("show_curves", "show_bounds", "show_minimum",
@@ -5237,7 +5312,8 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
             f"Fraction count bounds   {result['min_fraction_count']} to {result['max_fraction_count']}",
             f"Reference sample SD   {result['observed_SD_Gy']:.10g} Gy",
             f"α/β   {result['input_alpha_beta_Gy']:g} Gy    Objective   {result['criterion'].upper()}",
-            f"q   {result['q_start_Gy']:g} to {result['q_end_Gy']:g} Gy    Step   {result['q_step_Gy']:g} Gy",
+            f"{SOLVERS[result['solver']]}   {COORDINATES[result['coordinate']]}   "
+            f"{result['search_start']:g} to {result['search_end']:g}",
             f"Generator seed   {result['seed']}",
         ]
         for key, label in (("minimum", "Minimum"), ("median", "Median")):
@@ -5258,20 +5334,22 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
         try:
             opts = options()
             _, rows, alpha = selection()
-            start, stop, step, method = search()
+            start, stop, step, method, coordinate, solver = search()
             detail = analysis()
             if manual.get():
                 if not (size.get() and ab.get() and sd.get()):
                     raise ValueError("Enter N, α/β and the reference sample SD for a manual test.")
                 args = (int(size.get()), float(sd.get()), float(ab.get()), start, stop, step, method)
                 manual_result = run_with_progress(page, MONTE_CARLO_TEST,
-                    lambda report: run_monte_carlo(*args, progress=report, **opts))
+                    lambda report: run_monte_carlo(*args, coordinate=coordinate, solver=solver,
+                                                   progress=report, **opts))
             else:
                 def compare(report):
                     fitted = detail
                     if fitted is None:
                         fitted = {"source_result": analyze(
                             alpha, start, stop, step, rows, method=method,
+                            coordinate=coordinate, solver=solver,
                             progress=_progress_span(report, 0, .05))}
                     return run_prescription_simulation(fitted, progress=_progress_span(report, .05, 1), **opts)
 
@@ -5712,7 +5790,7 @@ def open_analysis_window(
 
         def search():
             fit = current()["source_result"]
-            return fit["search_start"], fit["search_end"], fit["search_step"], fit["method"]
+            return (fit["search_start"], fit["search_end"], fit["search_step"], fit["method"], fit["coordinate"], fit["solver"])
 
         _simulation_panel(simulation_page, selection, search, current,
                           {} if simulation_bound_overrides is None else simulation_bound_overrides,
@@ -6113,29 +6191,72 @@ def launch_gui(db_path=None):
     var_bound_pct = tk.StringVar(value="5")
     method_labels = {
         "sse": "Sum of squared deviations",
-        "sd": "Sample standard deviation",
         "range": "Range (max − min)",
     }
     var_method = tk.StringVar(value=method_labels["sse"])
     plot_settings_path = store.path.with_name("plot_settings.json")
+    axis_name = tk.StringVar(value=COORDINATES["dq"])
+    solver_name = tk.StringVar(value=SOLVERS["grid"])
+    active_axis = "dq"
+    axis_limits = {"r": ("0", "0.999", "0.001")}
+    limit_labels = []
+    for row, label, var, choices in (
+            (0, "Parameterization", axis_name, COORDINATES),
+            (2, "Optimization method", solver_name, SOLVERS)):
+        ttk.Label(controls,text=label).grid(row=row,sticky="w")
+        ttk.Combobox(controls, textvariable=var, state="readonly",
+                     values=list(choices.values())).grid(row=row+1,sticky="ew",pady=(2,6))
     for index, (label, var) in enumerate(
         [("Search start (Gy)", var_start), ("Search end (Gy)", var_end), ("Search step (Gy)", var_step)]
     ):
-        ttk.Label(controls, text=label).grid(row=index * 2, column=0, sticky="w", pady=(0, 3))
+        caption = ttk.Label(controls,text=label)
+        limit_labels.append(caption)
+        caption.grid(row=index*2+4,column=0,sticky="w",pady=(0,3))
         entry = ttk.Entry(controls, textvariable=var, width=24)
         _validate_numeric_entry(entry, signed=var is not var_step)
-        entry.grid(row=index * 2 + 1, column=0, sticky="ew", pady=(0, 8))
-    ttk.Label(controls, text="Objective function").grid(row=6, column=0, sticky="w", pady=(0, 3))
+        entry.grid(row=index*2+5,column=0,sticky="ew",pady=(0,8))
+    step_entry = entry
+    ttk.Label(controls, text="Objective function").grid(row=10, column=0, sticky="w", pady=(0, 3))
     methods = ttk.Combobox(
         controls, textvariable=var_method, state="readonly", width=26,
         values=list(method_labels.values()),
     )
-    methods.grid(row=7, column=0, sticky="ew", pady=(0, 8))
-    ttk.Label(controls, text="Profile tolerance (%)").grid(row=8, column=0, sticky="w", pady=(0, 3))
+    methods.grid(row=11, column=0, sticky="ew", pady=(0, 8))
+    ttk.Label(controls, text="Profile tolerance (%)").grid(row=12, column=0, sticky="w", pady=(0, 3))
     tolerance_entry = ttk.Entry(controls, textvariable=var_bound_pct)
     _validate_numeric_entry(tolerance_entry)
-    tolerance_entry.grid(row=9, column=0, sticky="ew")
+    tolerance_entry.grid(row=13, column=0, sticky="ew")
     controls.columnconfigure(0, weight=1)
+    help_text = tk.StringVar(value="Fixed α/β from Prescriptions. Both endpoints are tested.")
+    ttk.Label(controls,textvariable=help_text,wraplength=240).grid(row=14,column=0,sticky="ew",pady=6)
+
+    def search_options():
+        return dict(coordinate=next(k for k,v in COORDINATES.items() if v == axis_name.get()),
+                    solver=next(k for k,v in SOLVERS.items() if v == solver_name.get()))
+
+    def search_changed(*_):
+        nonlocal active_axis
+        options = search_options()
+        new_axis = options["coordinate"]
+        if new_axis != active_axis:
+            fields = (var_start,var_end,var_step)
+            axis_limits[active_axis] = tuple(v.get() for v in fields)
+            active_axis = new_axis
+            for var,val in zip(fields,axis_limits[new_axis],strict=True):
+                var.set(val)
+        units = " (Gy)" if new_axis == "dq" else " (r)"
+        for label,part in zip(limit_labels,("start","end","step"),strict=True):
+            label.configure(text="Search "+part+units)
+        bounded = options["solver"] == "brent"
+        step_entry.configure(state="disabled" if bounded else "normal")
+        help_text.set("Fixed α/β from Prescriptions. " + {
+            "brent":"Assumes one minimum per sign branch. Step is unused.",
+            "grid":"Only grid points are compared.",
+            "hybrid":"Brent refines the sampled minima."}[options["solver"]])
+        invalidate_result()
+
+    def search_step():
+        return 0. if search_options()["solver"] == "brent" else float(var_step.get())
     _bind_vertical_scroll(settings_canvas, settings_canvas)
     _bind_vertical_scroll(controls, settings_canvas)
 
@@ -6478,7 +6599,7 @@ def launch_gui(db_path=None):
         frame = ttk.Frame(prescription_tabs, padding=(4, 6))
         ab_bar = ttk.Frame(frame)
         ab_bar.pack(fill="x", pady=(0, 5))
-        ttk.Label(ab_bar, text="α/β (Gy)").pack(side="left", padx=(0, 6))
+        ttk.Label(ab_bar, text="Fixed α/β (Gy)").pack(side="left", padx=(0, 6))
         ab = tk.StringVar(value=selections.alpha_beta_text[key])
         ab_entry = ttk.Entry(ab_bar, textvariable=ab, width=12)
         _validate_numeric_entry(ab_entry)
@@ -6946,11 +7067,13 @@ def launch_gui(db_path=None):
             )
             if method is None:
                 raise ValueError("Select a valid RD EQD2 minimization criterion.")
-            start, stop, step = float(var_start.get()), float(var_end.get()), float(var_step.get())
+            start, stop, step = float(var_start.get()), float(var_end.get()), search_step()
+            options = search_options()
             tolerance = float(var_bound_pct.get())
 
             def calculate(report):
                 result = analyze_selected([selected], start, stop, step, method=method,
+                                          **options,
                                           bound_pct=tolerance,
                                           progress=_progress_span(report, 0, .75))
                 details = _prepare_analysis(result["sets"], _progress_span(report, .75, 1))
@@ -6985,7 +7108,7 @@ def launch_gui(db_path=None):
                 i = r["idx"]
                 boundary = i == 0 or i == len(r["q"]) - 1
                 boundary_count += int(boundary)
-                objective = {"range": r["spread"], "sd": r["sample_sd"], "sse": r["sse"]}[method][i]
+                objective = {"range": r["spread"], "sse": r["sse"]}[method][i]
                 lo, hi = r["profile_bounds"]
                 bounds_text = (
                     f"{lo:.3f}–{hi:.3f}" if lo is not None and hi is not None else "Outside search"
@@ -7017,11 +7140,11 @@ def launch_gui(db_path=None):
                 )
             status.set(
                 f"{selected['name']} · {len(selected['prescriptions'])} prescriptions · "
-                f"{OPTIMIZATION_METHODS[method]} · {res['bound_pct']:g}% profile bounds. "
+                f"{solver_name.get()} · {axis_name.get()} · {OBJECTIVES[method]} · {res['bound_pct']:g}% profile bounds. "
                 + (
-                    "The minimum lies on a grid boundary. Expand the search interval."
+                    "Boundary minimum. Check bounds."
                     if boundary_count
-                    else "The minimum lies inside the selected grid."
+                    else "Interior minimum."
                 )
             )
             ax.set_axis_on()
@@ -7161,6 +7284,8 @@ def launch_gui(db_path=None):
     if sidebar.winfo_ismapped():
         root.after_idle(initialize_sidebar)
     methods.bind("<<ComboboxSelected>>", method_changed)
+    axis_name.trace_add("write", search_changed)
+    solver_name.trace_add("write", search_changed)
     for var in (var_start, var_end, var_step, var_bound_pct):
         var.trace_add("write", invalidate_result)
     refresh_sets()
@@ -7172,7 +7297,9 @@ def launch_gui(db_path=None):
         return key, rows, selections.alpha_beta_text.get(key)
 
     def simulation_search():
-        return float(var_start.get()), float(var_end.get()), float(var_step.get()), method_key()
+        options = search_options()
+        return (float(var_start.get()),float(var_end.get()),search_step(),method_key(),
+                options["coordinate"],options["solver"])
 
     def simulation_analysis():
         result = result_holder["result"]
@@ -7198,11 +7325,16 @@ def main():
     parser.add_argument("--dq-start", type=float, default=DEFAULT_Q_START)
     parser.add_argument("--dq-end", type=float, default=DEFAULT_Q_END)
     parser.add_argument("--dq-step", type=float, default=DEFAULT_Q_STEP)
+    parser.add_argument("--coordinate","--parameterization",choices=tuple(COORDINATES),default="dq")
+    parser.add_argument("--solver",choices=tuple(SOLVERS),default="grid")
+    parser.add_argument("--r-start",type=float,default=0.)
+    parser.add_argument("--r-end",type=float,default=.999)
+    parser.add_argument("--r-step",type=float,default=.001)
     parser.add_argument(
         "--bound-pct",
         type=float,
         default=5.0,
-        help="percentage above minimum sample EQD2 SD (SSE/SD) or range (range method); default: 5",
+        help="percentage above minimum sample EQD2 SD (SSE) or range (range method); default: 5",
     )
     parser.add_argument(
         "--dataset",
@@ -7223,10 +7355,10 @@ def main():
         "--db", type=str, help="path to prescriptions database (default: user data folder)"
     )
     parser.add_argument(
-        "--method",
-        choices=tuple(OPTIMIZATION_METHODS),
+        "--method", "--objective",
+        choices=tuple(OBJECTIVES),
         default="sse",
-        help="RD-derived EQD2 minimization criterion: SSE (default), sample SD, or range",
+        help="EQD2 objective, SSE (default) or range",
     )
     parser.add_argument("--out", default="results", help="output folder")
     parser.add_argument(
@@ -7265,15 +7397,16 @@ def main():
             data = PROSTATE_SET["prescriptions"]
             reference_record = DEFAULT_SETS[PROSTATE_SET_NAME]
             ab = PROSTATE_ALPHA_BETA if a.ab is None else a.ab
-    result = analyze(
-        ab, a.dq_start, a.dq_end, a.dq_step, data, method=a.method, bound_pct=a.bound_pct
-    )
+    limits = ((a.dq_start,a.dq_end,a.dq_step) if a.coordinate=="dq"
+              else (a.r_start,a.r_end,a.r_step))
+    result = analyze(ab,*limits,data,method=a.method,bound_pct=a.bound_pct,
+                     coordinate=a.coordinate,solver=a.solver)
     result["plot_settings"] = normalized_plot_settings({"title": a.plot_title or ""})
     result["reference_prescription"] = reference_schedule(reference_record)
     export(result, a.out)
     i = result["idx"]
     print("Symbolic formula:", EQD2_EXPR)
-    print("Optimization method:", OPTIMIZATION_METHODS[a.method])
+    print("Optimization", SOLVERS[a.solver], COORDINATES[a.coordinate], OBJECTIVES[a.method])
     print(
         f"input alpha/beta={result['ab']:g} Gy; fitted alpha/beta={result['signed_ab']:g} Gy; Dq={result['q'][i]:.6f} Gy; SSE={result['sse'][i]:.4f} Gy^2; range={result['spread'][i]:.4f} Gy; sample SD={result['sample_sd'][i]:.4f} Gy; mean={result['mean'][i]:.4f} Gy"
     )

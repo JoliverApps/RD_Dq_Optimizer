@@ -54,7 +54,7 @@
   <ol>
     <li>In the <strong>Prescription sets</strong> sidebar, select <strong>Prostate — 10 prescriptions</strong>.
       Open its tab under <strong>Prescriptions</strong> and check <strong>Include all prescriptions</strong>.</li>
-    <li>Use <strong>α/β (Gy)</strong> = 1.5 and the default <strong>Optimization settings</strong>.
+    <li>Use <strong>α/β (Gy)</strong> = 1.5 and choose <strong>Grid + Brent</strong> in <strong>Optimization settings</strong>.
       Select the sum of squared deviations objective with search start 0.001 Gy, end 50 Gy, step 0.001 Gy,
       and profile tolerance 5%. To match the manuscript grid exactly, change the search start to 0 Gy.</li>
     <li>Click <strong>Run optimization</strong>. When <strong>Results</strong> opens, check the
@@ -121,15 +121,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
 
   <h2 class="rule" id="optimization">3. Configure the optimization</h2>
   <ol>
-    <li>In <strong>Optimization settings</strong>, enter <strong>Search start (Gy)</strong>,
-      <strong>Search end (Gy)</strong>, and a positive <strong>Search step (Gy)</strong>. The app
-      evaluates both endpoints and zero when it falls in the interval. It refines an interior minimum
-      between neighboring grid points.</li>
-    <li>Choose an <strong>Objective function</strong>. The sum of squared deviations (SSE) minimizes
-      squared EQD2 deviations from the mean. Standard deviation (SD) minimizes the sample SD.
-      Range minimizes the difference between the highest and lowest EQD2.</li>
+    <li>Keep α/β fixed in the Prescriptions tab. Choose <strong>Dq (Gy)</strong> or <strong>r (dimensionless)</strong> as the search coordinate. At fixed A = |α/β| the relation is Dq = A r|r|/[2(1 − r)]. Negative r is allowed and r must remain below 1. The program remembers separate bounds and steps for each coordinate while the window is open.</li>
+    <li><strong>Full grid search</strong> uses the specified step and includes the endpoints and zero when in range. <strong>Grid + Brent</strong> also refines the sampled minima. <strong>Bounded Brent</strong> searches each sign branch continuously without a grid step. It assumes a single minimum per branch. Check a full grid when this assumption is uncertain.</li>
+    <li>Choose <strong>SSE</strong> to minimize squared EQD2 deviations from the mean or <strong>Range</strong> to minimize the highest minus the lowest EQD2. At fixed sample size, minimizing SSE also minimizes sample SD.</li>
     <li>Set <strong>Profile tolerance (%)</strong> to control the reported bounds around the selected fit.
-      The tolerance is applied to sample SD for SSE or SD optimization, and to EQD2 range for range
+      The tolerance is applied to sample SD for SSE optimization, and to EQD2 range for range
       optimization. The default is 5%.</li>
     <li>Click <strong>Run optimization</strong> or press <strong>Ctrl+R</strong> to fit the selected set.
       For longer runs, <strong>Cancel</strong> or <strong>Esc</strong> requests a stop
@@ -225,7 +221,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <ol>
     <li>Open <strong>p-value test</strong> at any time. Set the total number of sets <strong>M</strong> (including the reference) and the random seed. The defaults are 1,000,000 and 0.</li>
     <li>Sampling starts at 1–100 Gy and 1–100 fractions. Selecting a set or changing its checked rows fills in their ranges. Edit any bound or use <strong>Set to prescription set bounds</strong> and <strong>Use 1 to 100</strong> to switch ranges.</li>
-    <li>With at least two included prescriptions the test fits the reference automatically when needed. To work independently, choose <strong>Enter reference values manually</strong> and supply the set size N, α/β and reference EQD2 sample SD in Gy. This mode is automatic with fewer than two rows. Use the same objective, search range and step that produced the reference SD.</li>
+    <li>With at least two included prescriptions the test fits the reference automatically when needed. To work independently, choose <strong>Enter reference values manually</strong> and supply the set size N, α/β and reference EQD2 sample SD in Gy. This mode is automatic with fewer than two rows. Use the same coordinate, solver, objective, bounds and applicable step that produced the reference SD.</li>
     <li>Click <strong>Run simulation</strong>. Below the bounds, read the number of generated sets meeting the SD criterion, B including the reference, and the lower-tail p-value B/M. For two runs on the same selected set with different bounds and the same M and seed, the previous result and larger p-value also appear.</li>
     <li>Use <strong>Export Monte Carlo CSV…</strong> for the last displayed run. Manual results remain separate from the fit used for the <a href="#report">complete report</a>.</li>
   </ol>
@@ -311,8 +307,8 @@ rd-eqd2-optimizer --batch --csv samples/prostate.csv --out results/csv
 rd-eqd2-optimizer --batch --set "Prostate — 10 prescriptions" --out results/saved</pre>
   <p>Batch mode fits all prescriptions in the chosen set, using its α/β. A CSV without
     <code>alpha_beta</code> uses 1.5 Gy. Override it with <code>--ab</code>, set profile tolerance
-    with <code>--bound-pct</code>, or use <code>--method sse</code>, <code>--method sd</code>, or
-    <code>--method range</code>. Run <code>rd-eqd2-optimizer --help</code> for all arguments.</p>
+    with <code>--bound-pct</code>, or use <code>--objective sse</code> or
+    <code>--objective range</code>. Choose <code>--coordinate dq</code> or <code>--coordinate r</code> and <code>--solver grid</code>, <code>hybrid</code> or <code>brent</code>. Run <code>rd-eqd2-optimizer --help</code> for all arguments.</p>
   <p>The output folder contains the optimization grid, fitted per-prescription EQD2 and recorded
     outcomes, and the profile image. Use the desktop <a href="#clinical">clinical</a> and
     <a href="#robustness">robustness</a> views for those analyses.</p>

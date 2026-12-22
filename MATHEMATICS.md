@@ -149,19 +149,26 @@ The normalization 1−r is evaluated as ars/2 on the positive branch to retain p
 
 ## Optimization and statistics
 
-Let Eᵢ(q) be the EQD2 of prescription i, with N selected prescriptions and arithmetic mean μ(q). The available objectives are
+Let Eᵢ(q) be the EQD2 of prescription i, with N selected prescriptions and arithmetic mean μ(q). The two objectives are
 
 $$
-\mathrm{SSE}(q)=\sum_i[E_i(q)-\mu(q)]^2,
-\qquad
-\mathrm{SD}(q)=\sqrt{\frac{\mathrm{SSE}(q)}{N-1}},
+\mathrm{SSE}=\sum_i(E_i-\mu)^2,\qquad
+\mathrm{Range}=\max_i E_i - \min_i E_i.
 $$
 
-and range(q) = max Eᵢ(q) − min Eᵢ(q). SSE and sample SD have the same minimizers for a fixed selected set.
+For fixed N, sample SD = √(SSE/(N−1)) has the same minimizers as SSE. Both statistics are reported.
 
-The search evaluates the selected grid, including both interval endpoints and one zero when the interval spans it. An interior grid minimum is refined with a golden-section search within its neighboring grid cell. Each prescription set is optimized independently.
+The positive reference magnitude $A=|\alpha/\beta|$ remains fixed. For $r<1$, the corresponding signed descriptor is
 
-For a tolerance p%, the profile bounds delimit the connected interval around the selected minimum where the profile measure is at most (1+p/100) times its minimum. SSE and SD optimization use sample SD as the profile measure; range optimization uses range. Bisection locates the nearest threshold crossing on each side of the optimum when the search grid brackets it. A missing bound indicates no bracketed crossing before the search endpoint.
+$$
+D_q=\frac{A r|r|}{2(1-r)},\qquad s=\frac{2(1-r)}{A|r|}\quad (r\ne 0).
+$$
+
+At $r=0$, $D_q=0$ and the linear limit applies. The map from r to Dq is monotone, so equal physical bounds define the same continuous optimization problem. Uniform steps in the two coordinates generally sample different pairs.
+
+Full grid search tests both endpoints, every grid node and zero when included. Grid + Brent adds bounded refinements around sampled minima. Bounded Brent searches each sign branch directly, including its endpoints, and assumes unimodality on each branch. Its separate display mesh does not determine the fit. Profile bounds and gradients in the numerical reports use Dq in Gy. The plot uses the chosen coordinate.
+
+For a tolerance p%, the profile bounds delimit the connected interval around the selected minimum where the profile measure is at most (1+p/100) times its minimum. SSE optimization uses sample SD as the profile measure. Range optimization uses range. Bisection locates the nearest threshold crossing on each side of the optimum when the search grid brackets it. A missing bound indicates no bracketed crossing before the search endpoint.
 
 Relative dispersion is reported as RSD = 100·SD/μ for the positive RD equivalent doses. A least-squares line E = intercept + b·d describes the trend against dose per fraction. The trend measure is
 
@@ -179,7 +186,7 @@ These quantities describe the selected prescription distribution.
 
 ### Robustness
 
-For a profile minimum $m$ at $D_q$ and a tolerance of $V$ percent, the rise to either crossing is $h=mV/100$. Given the nearest lower and upper crossings $L$ and $U$, the span is $U-L$ and the signed mean gradients in order of increasing $q$ are $h/(L-D_q)$ and $h/(U-D_q)$. A missing crossing leaves the corresponding gradient and span undefined. The profile uses sample SD for SSE and SD optimization and EQD2 span for range optimization. The leave-one-out limits below are separate from these profile crossings.
+For a profile minimum $m$ at $D_q$ and a tolerance of $V$ percent, the rise to either crossing is $h=mV/100$. Given the nearest lower and upper crossings $L$ and $U$, the span is $U-L$ and the signed mean gradients in order of increasing $q$ are $h/(L-D_q)$ and $h/(U-D_q)$. A missing crossing leaves the corresponding gradient and span undefined. The profile uses sample SD for SSE optimization and EQD2 span for range optimization. The leave-one-out limits below are separate from these profile crossings.
 
 Leave-one-out recalibration omits each prescription in turn. At the refitted Dq, the held-out deviation $e_i$ is the omitted prescription's EQD2 minus the mean EQD2 of the retained prescriptions. The app reports the retained-set mean, sample SD, RSD, trend increment, and held-out deviation for each omission. It summarizes the errors with
 
@@ -191,11 +198,11 @@ The agreement summary counts deviations within two retained-set sample SDs. It a
 
 ## p-value test for EQD2 clustering
 
-The Monte Carlo test compares the sample EQD2 SD after refitting $D_q$ with the original $\alpha/\beta$ input, search interval, grid step, and optimization objective. Count the $B$ sets with fitted SD at or below the observed SD among $M$ sets, including the observed set. The lower-tail fraction is $p=B/M$.
+The Monte Carlo test compares the sample EQD2 SD after refitting $D_q$ with the original $\alpha/\beta$ input, search coordinate, method, bounds, applicable step and objective. Count the $B$ sets with fitted SD at or below the observed SD among $M$ sets, including the observed set. The lower-tail fraction is $p=B/M$.
 
 Generate $M-1$ independent sets of size $N$. The reference sample SD, $N$ and $\alpha/\beta$ can be entered directly or obtained from the selected prescriptions. Sample total dose uniformly from the specified continuous interval and fraction count independently and uniformly from the inclusive integer bounds. Both ranges start at 1–100 and can be set to the observed extrema. By default, $M=1{,}000{,}000$ and the random seed is 0.
 
-The rank calculation uses conservative SD bounds between trial values to exclude sets that cannot reach the observed dispersion. For SSE and SD objectives, an original grid point below the threshold also certifies inclusion. The remaining sets use the original optimizer. Select **Fit all generated sets for SD export** to calculate each fitted SD and report the minimum and median in Gy.
+For the two grid methods, the rank calculation uses conservative SD bounds between trial values to exclude sets that cannot reach the observed dispersion. For the SSE objective, an original grid point below the threshold also certifies inclusion. The remaining sets use the original optimizer. Select **Fit all generated sets for SD export** to calculate each fitted SD and report the minimum and median in Gy.
 
 ## LQ comparison
 
