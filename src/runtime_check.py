@@ -560,6 +560,7 @@ def check_prescription_plot_labels(app, detail):
 
 
 def check_plot_presentation(app, detail):
+    import numpy as np
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -587,8 +588,10 @@ def check_plot_presentation(app, detail):
     legend = ax.get_legend()
     entries = [text.get_text() for text in legend.get_texts()]
     assert entries == [curve["name"] for curve in curves] + ["Minimum", "Profile bounds"]
-    assert len(ax.texts) == 1 and ax.texts[0].get_bbox_patch().get_edgecolor()[-1] == 0
-    summaries = ax.texts[0].get_text().split("\n\n")
+    [stats_box] = [text for text in ax.texts if text.get_bbox_patch() is not None]
+    assert stats_box.get_bbox_patch().get_edgecolor()[-1] == 0
+    assert sum(text.get_text() == "Minimum" for text in ax.texts) == len(curves)
+    summaries = stats_box.get_text().split("\n\n")
     assert sum(line.get_marker() == "o" for line in ax.lines) == len(curves)
     assert ax.title.get_fontweight() == "bold" and ax.xaxis.label.get_fontweight() == "normal"
     assert ax.title.get_fontfamily()[0] == "cmb10"
@@ -605,7 +608,7 @@ def check_plot_presentation(app, detail):
         assert lines[4].startswith(f"Profile bounds ({result['bound_pct']:g}%): ")
 
     app.draw_range_plot(ax, {
-        "sets": curves, "method": "sse", "plot_settings": {"show_legend": False},
+        "sets": curves, "method": "sse", "plot_settings": {"show_legend": False, "show_labels": False},
     })
     assert ax.get_legend() is None and len(ax.texts) == 1
     original_limits = ax.get_ylim()
@@ -619,7 +622,8 @@ def check_plot_presentation(app, detail):
         bounds = ax.get_window_extent()
         assert bounds.contains(legend.x0, legend.y0) and bounds.contains(legend.x1, legend.y1)
         assert ax.get_ylim() == original_limits
-        assert not ax.texts[0].get_window_extent(fig.canvas.get_renderer()).overlaps(legend)
+        stats_box = next(text for text in ax.texts if text.get_bbox_patch() is not None)
+        assert not stats_box.get_window_extent(fig.canvas.get_renderer()).overlaps(legend)
         for dataset in curves:
             result = dataset["result"]
             idx = result["idx"]
@@ -641,6 +645,13 @@ def check_plot_presentation(app, detail):
         x, y = ax.texts[0].get_position()
         assert x == (0.025, 0.5, 0.975)[index % 3]
         assert y == (0.975, 0.5, 0.025)[index // 3]
+
+    app.draw_range_plot(ax, dict(full, plot_settings={"profile_levels": "5, 10"}))
+    minimum = full["sse"][full["idx"]]
+    guides = [line.get_ydata()[0] for line in ax.lines if line.get_linestyle() == ":"]
+    np.testing.assert_allclose(guides, minimum * np.array([1.05, 1.1]) ** 2)
+    assert {"+5%", "+10%"} <= {text.get_text() for text in ax.texts}
+    assert ax.name == "rectilinear"
 
     for kind, data, draw, display in (
         ("dispersion", detail, app.draw_dispersion_plot, {"show_lq": True, "show_ci": True}),
@@ -1187,7 +1198,7 @@ def check_clinical_evaluation(app, folder):
     png = folder / "clinical.png"
     defaults = app.plot_output_defaults("clinical", detail["clinical"])
     settings = dict(defaults, ppi=72, show_logistic=True, show_logistic_ci=True, point_label_font=11.5)
-    app._render_plot_output("clinical", detail["clinical"], {}, settings, png)
+    app._render_plot_output("clinical", detail["clinical"], settings, png)
     assert png.read_bytes().startswith(b"\x89PNG")
     cleared = [replace(p, local_control_pct=None) for p in rows]
     store.save_set("Observed", 2, cleared, set_id=set_id)
@@ -1453,14 +1464,8 @@ def check_gui(app, db_path, result):
                     for widget in children(owner):
                         if isinstance(widget, ttk.Button) and str(widget.cget("text")) == text:
                             return widget
-                    # Secondary actions are available through the desktop menus.
-                    for menu in children(owner):
-                        if not isinstance(menu, tk.Menu) or menu.index("end") is None:
-                            continue
-                        for index in range(menu.index("end") + 1):
-                            if menu.type(index) == "command" and menu.entrycget(index, "label") == text:
-                                return SimpleNamespace(invoke=lambda m=menu, i=index: m.invoke(i))
-                    raise AssertionError("Action not found: " + text)
+                    menu, index = menu_item(text, owner)
+                    return SimpleNamespace(invoke=lambda: menu.invoke(index))
 
                 notebook = next(
                     w
@@ -1472,17 +1477,22 @@ def check_gui(app, db_path, result):
 
                 workspace_tabs = notebook.master.master
                 assert [workspace_tabs.tab(page, "text") for page in workspace_tabs.tabs()] == [
-                    "Prescriptions", "Results", "p-value test",
+                    "Prescriptions", "Results", "Monte Carlo",
                 ]
                 p_value_page = workspace_tabs.tabs()[2]
-                assert workspace_tabs.tab(p_value_page, "state") == "normal"
+                assert workspace_tabs.tab(p_value_page, "state") == "disabled"
+                assert workspace_tabs.tab(workspace_tabs.tabs()[1], "state") == "disabled"
 
                 test_panel = root.nametowidget(p_value_page)
                 assert test_panel.sampling_options()["bounds"] == app.DEFAULT_SIMULATION_BOUNDS
 
                 def menu_item(label, parent=root):
-                    for menu in children(parent):
-                        if not isinstance(menu, tk.Menu) or menu.index("end") is None:
+                    menubar = parent.nametowidget(parent.cget("menu"))
+                    for cascade in range(menubar.index("end") + 1):
+                        if menubar.type(cascade) != "cascade":
+                            continue
+                        menu = parent.nametowidget(menubar.entrycget(cascade, "menu"))
+                        if menu.index("end") is None:
                             continue
                         for index in range(menu.index("end") + 1):
                             if menu.type(index) == "command" and menu.entrycget(index, "label") == label:
@@ -1519,14 +1529,20 @@ def check_gui(app, db_path, result):
                         and str(root.getvar(w.cget("textvariable"))).split("\n")[0] == name
                     )
 
-                results = next(
-                    w
-                    for w in children(root)
-                    if isinstance(w, ttk.Treeview) and "dq" in w.cget("columns")
+                summary_title = next(w for w in children(root) if isinstance(w, ttk.Label)
+                                     and w.cget("text") == "Calibration summary")
+                summary = next(
+                    w.master for w in children(root)
+                    if isinstance(w, ttk.Label) and w.cget("text") == "Found Dq (Gy)"
                 )
+
+                def summary_value(label):
+                    caption = next(w for w in summary.winfo_children() if w.cget("text") == label)
+                    [value] = summary.grid_slaves(row=caption.grid_info()["row"], column=1)
+                    return root.getvar(value.cget("textvariable"))
                 settings = next(
                     w for w in children(root) if isinstance(w, ttk.LabelFrame)
-                    and w.cget("text") == "Optimization settings"
+                    and w.cget("text") == "Optimization"
                 )
                 step_entry = next(
                     w
@@ -1546,13 +1562,13 @@ def check_gui(app, db_path, result):
                 root.update_idletasks()
                 assert step_entry.instate(["!disabled"])
                 root.setvar(step_entry.cget("textvariable"), "0.05")
-                optimize = button("Run optimization")
+                optimize = button("Optimize")
                 root.update_idletasks()
                 menubar = root.nametowidget(root.cget("menu"))
                 assert [
                     menubar.entrycget(i, "label") for i in range(menubar.index("end") + 1)
                     if menubar.type(i) == "cascade"
-                ] == ["File", "Edit", "Prescriptions", "Analysis", "View", "Help"]
+                ] == ["File", "Plots", "Prescriptions", "Analysis", "View", "Help"]
                 from tkinterweb import HtmlFrame
 
                 button("Manual").invoke()
@@ -1574,7 +1590,6 @@ def check_gui(app, db_path, result):
                 root.update()
                 assert html.html.yview()[0] == 0
                 button("Close", manual).invoke()
-                assert button("Analysis…").instate(["disabled"])
                 assert menu_state("Analysis…") == "disabled"
                 assert optimize.instate(["!disabled"])
                 assert menu_state("Run optimization") == "normal"
@@ -1599,6 +1614,17 @@ def check_gui(app, db_path, result):
                 assert abs(left_panes.sashpos(0) - left_target) < 4, (
                     left_panes.sashpos(0), left_target, left_panes.winfo_height()
                 )
+                for label, pane in (("Show or hide setup", left_panes),
+                                    ("Show or hide calibration summary", summary)):
+                    width = workspace_tabs.winfo_width()
+                    button(label).invoke()
+                    root.update_idletasks()
+                    assert not pane.winfo_ismapped() and workspace_tabs.winfo_width() > width
+                    button(label).invoke()
+                    root.update_idletasks()
+                    assert pane.winfo_ismapped()
+                assert abs(left_panes.sashpos(0) - left_target) < 4
+                assert summary_title.winfo_ismapped()
                 settings_canvas = next(w for w in children(settings) if isinstance(w, tk.Canvas))
                 left_panes.sashpos(0, left_panes.winfo_height() - 120)
                 root.update_idletasks()
@@ -1630,23 +1656,14 @@ def check_gui(app, db_path, result):
                 assert optimize_all.instate(["!selected", "!alternate"])
                 assert all(prescriptions.set(row, "include") == "☐" for row in prescriptions.get_children())
                 assert optimize.instate(["disabled"])
-                assert menu_state("p-value test") == "normal"
-                workspace_tabs.select(p_value_page)
-                root.update_idletasks()
+                assert menu_state("Monte Carlo") == "disabled"
+                assert not summary_value("SD (Gy)") and not summary_value("p")
                 test_button = button("Run simulation", test_panel)
                 totals, seed_entry = [w for w in test_button.master.winfo_children()
                                       if isinstance(w, ttk.Entry)]
                 manual = next(w for w in children(test_panel) if isinstance(w, ttk.Checkbutton)
                               and w.cget("text") == "Enter reference values manually")
-                assert manual.instate(["selected"])
-                inputs = [w for w in children(manual.master) if isinstance(w, ttk.Entry)]
-                root.setvar(inputs[-1].cget("textvariable"), "2.96")
-                root.setvar(totals.cget("textvariable"), "11")
-                test_button.invoke()
-                assert button("Export Monte Carlo CSV…", test_panel).instate(["!disabled"])
-                root.setvar(totals.cget("textvariable"), "1000000")
-                assert not results.get_children() and seed_entry.get() == "0"
-                workspace_tabs.select(notebook.master)
+                assert seed_entry.get() == "0"
                 optimize_all.invoke()
                 assert manual.instate(["!selected"])
                 assert test_panel.sampling_options()["bounds"] == app._prescription_set_bounds(
@@ -1663,14 +1680,18 @@ def check_gui(app, db_path, result):
                 assert prescriptions.set("0", "include") == "☐"
                 root.setvar(ab_entry.cget("textvariable"), "2.2")
                 optimize.invoke()
-                row = results.item(results.get_children()[0], "values")
-                assert int(row[1]) == original_count - 1 and float(row[2]) == 2.2
-                assert button("Analysis…").instate(["!disabled"])
+                assert float(summary_value("α/β (Gy)")) == 2.2
+                assert float(summary_value("SD (Gy)")) > 0 and not summary_value("p")
+                assert any(f"{original_count - 1} prescriptions" in w.cget("text")
+                           for w in summary.winfo_children())
+                assert summary_title.winfo_ismapped()
+                assert not any(isinstance(w, ttk.Label) and w.cget("text") == "Optimized set"
+                               for w in children(root))
                 assert menu_state("Analysis…") == "normal"
                 assert workspace_tabs.tab(workspace_tabs.select(), "text") == "Results"
                 # Cancel actual optimization/clinical commands before they can replace a valid run.
                 import threading
-                saved_results = [results.item(item, "values") for item in results.get_children()]
+                saved_results = (summary_value("Found Dq (Gy)"), summary_value("SD (Gy)"))
                 for target in ("analyze", "clinical_evaluation"):
                     entered = threading.Event()
 
@@ -1693,14 +1714,8 @@ def check_gui(app, db_path, result):
                     root.after(10, cancel_running)
                     with patch.object(app, target, side_effect=slow_calculation):
                         optimize.invoke()
-                    assert saved_results == [results.item(item, "values") for item in results.get_children()]
-                    assert button("Analysis…").instate(["!disabled"])
+                    assert saved_results == (summary_value("Found Dq (Gy)"), summary_value("SD (Gy)"))
                     assert not root._calculation_active and root.grab_current() is None
-                optimized_selector = next(
-                    w for w in children(root) if isinstance(w, ttk.Combobox)
-                    and app.PROSTATE_SET_NAME in w.cget("values")
-                )
-                assert optimized_selector.get() == app.PROSTATE_SET_NAME
                 # A failed run must never leave the previous analysis enabled.
                 with patch.object(messagebox, "showerror") as invalid_input:
                     old_step = step_entry.get()
@@ -1709,7 +1724,6 @@ def check_gui(app, db_path, result):
                     root.setvar(step_entry.cget("textvariable"), "0")
                     optimize.invoke()
                     assert invalid_input.called
-                assert button("Analysis…").instate(["disabled"])
                 assert menu_state("Analysis…") == "disabled"
                 root.setvar(step_entry.cget("textvariable"), "0.05")
                 optimize.invoke()
@@ -1717,6 +1731,29 @@ def check_gui(app, db_path, result):
                     "Optimization profile", "EQD2 dispersion", "Clinical evaluation", "Robustness",
                 ]
                 assert workspace_tabs.tab(p_value_page, "state") == "normal"
+                root.update()
+                first, second = result_tabs.tabs()[:2]
+                def drag_result_tab(source, target):
+                    tab_points = {}
+                    for x in range(0, result_tabs.winfo_width(), 4):
+                        try:
+                            index = result_tabs.index(f"@{x},12")
+                        except tk.TclError:
+                            continue
+                        tab_points.setdefault(index, x)
+                    assert {source, target} <= tab_points.keys()
+                    result_tabs.event_generate("<ButtonPress-1>", x=tab_points[source], y=12)
+                    result_tabs.event_generate("<B1-Motion>", x=tab_points[target], y=12, state=256)
+                    result_tabs.event_generate("<ButtonRelease-1>", x=tab_points[target], y=12)
+                    root.update()
+                drag_result_tab(0, 1)
+                assert result_tabs.tabs()[:2] == (second, first)
+                tab_file = Path(db_path).with_name("workspace_tabs.json")
+                assert json.loads(tab_file.read_text(encoding="utf-8"))["results"][:2] == [
+                    "EQD2 dispersion", "Optimization profile",
+                ]
+                drag_result_tab(1, 0)
+                assert result_tabs.tabs()[:2] == (first, second)
                 for page in result_tabs.tabs():
                     result_tabs.select(page)
                     root.update_idletasks()
@@ -1741,7 +1778,7 @@ def check_gui(app, db_path, result):
                 lower = float(calibration["Lower Dq bound (Gy)"])
                 upper = float(calibration["Upper Dq bound (Gy)"])
                 assert lower < float(calibration["Optimal Dq (Gy)"]) < upper
-                button("p-value test").invoke()
+                button("Monte Carlo").invoke()
                 assert workspace_tabs.select() == p_value_page
                 test_panel = root.nametowidget(p_value_page)
                 assert not any(isinstance(w, ttk.Notebook) for w in children(test_panel))
@@ -1787,6 +1824,7 @@ def check_gui(app, db_path, result):
                 button("Run simulation", test_panel).invoke()
                 monte_carlo = str(root.getvar(readout.cget("textvariable")))
                 assert "p = B/M" in monte_carlo and "of 31" in monte_carlo
+                assert summary_value("p") and summary_title.winfo_ismapped()
                 assert "Generator seed   19" in monte_carlo
                 assert f"Prescriptions per set   {original_count - 1}" in monte_carlo
                 assert "Total dose bounds   42.5 to 87.5 Gy" in monte_carlo
@@ -1822,24 +1860,25 @@ def check_gui(app, db_path, result):
                     if isinstance(w, ttk.Notebook)
                 )
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
-                    "Analysis", "Observations", "Plot"
+                    "Plot", "Analysis", "Observations"
                 ]
+                clinical_subtabs.select(clinical_subtabs.tabs()[1])
                 root.update()
-                assert menu_state("Save plot…") == "disabled"
-                assert menu_state("Print plot…") == "disabled"
-                clinical_subtabs.select(clinical_subtabs.tabs()[-1])
-                root.update()
-                assert menu_state("Save plot…") == "normal"
-                assert menu_state("Print plot…") == "normal"
+                assert menu_state("Save plot") == "disabled"
+                assert menu_state("Print plot") == "disabled"
                 clinical_subtabs.select(clinical_subtabs.tabs()[0])
                 root.update()
-                assert menu_state("Save plot…") == "disabled"
+                assert menu_state("Save plot") == "normal"
+                assert menu_state("Print plot") == "normal"
+                clinical_subtabs.select(clinical_subtabs.tabs()[1])
+                root.update()
+                assert menu_state("Save plot") == "disabled"
                 result_tabs.select(result_tabs.tabs()[0])
                 for geometry in ("1100x780", "1440x1040"):
                     root.geometry(geometry)
                     root.update_idletasks()
                     assert optimize.winfo_rootx() + optimize.winfo_width() <= root.winfo_rootx() + root.winfo_width()
-                    assert prescriptions.winfo_width() > 500
+                    assert workspace_tabs.winfo_width() > 480
                     assert result_tabs.winfo_height() > 80, (
                         geometry, result_tabs.winfo_height(),
                         result_tabs.master.winfo_height(),
@@ -1857,16 +1896,16 @@ def check_gui(app, db_path, result):
                 other_tree.event_generate("<Button-1>", x=x + width // 2, y=y + height // 2)
                 assert other_tree.set("0", "include") == "☐"
                 optimize.invoke()
-                rows = results.get_children()
-                assert len(rows) == 1 and results.item(rows[0], "values")[0] == other_name
+                assert any(w.cget("text") == other_name for w in summary.winfo_children())
                 with patch.object(
                     app.PrescriptionStore,
                     "get_set",
                     side_effect=AssertionError("Switching the set loaded the database"),
                 ):
                     _, tree, entry = view(app.PROSTATE_SET_NAME)
-                    assert not results.get_children() and button("Analysis…").instate(["disabled"])
-                    assert workspace_tabs.tab(p_value_page, "state") == "normal"
+                    assert summary_value("SD (Gy)") == "" and summary_value("p") == ""
+                    assert menu_state("Analysis…") == "disabled"
+                    assert workspace_tabs.tab(p_value_page, "state") == "disabled"
                     assert float(entry.get()) == 2.2 and tree.set("0", "include") == "☐"
                     _, tree, entry = view(other_name)
                     assert float(entry.get()) == 3.1 and tree.set("0", "include") == "☐"
@@ -1885,22 +1924,7 @@ def check_gui(app, db_path, result):
                         if isinstance(w, tk.Toplevel) and w.title() == title
                     )
 
-                menu, index = menu_item(app.STANDARD_PLOT_ACTION)
-                assert menu.entrycget(index, "state") != "disabled"
-                bar = root.nametowidget(root.cget("menu"))
-                assert bar.index("Edit") == bar.index("File") + 1
-                assert str(menu) == bar.entrycget("Edit", "menu")
                 plot_preferences_path = Path(db_path).with_name("plot_settings.json")
-                previous_bytes = plot_preferences_path.read_bytes()
-                menu.invoke(index)
-                standardize = dialog("Standardize plots")
-                assert not any(w.cget("text") in ("Plot title", "X-axis label", "Y-axis label")
-                               for w in children(standardize) if isinstance(w, ttk.Label))
-                assert any(w.cget("text") == "Show plot title" for w in children(standardize)
-                           if isinstance(w, ttk.Label))
-                button("Apply to all plots", standardize).invoke()
-                assert plot_preferences_path.read_bytes() == previous_bytes
-
                 button("Export prescription set…").invoke()
                 button("Export…", dialog("Export prescription set")).invoke()
                 imported = app.read_prescriptions_set_csv(export_path)
@@ -1912,19 +1936,17 @@ def check_gui(app, db_path, result):
                 assert details is not None and details.winfo_exists(), (
                     "Analysis window did not open"
                 )
-                button("Save plot…").invoke()
-                profile_dialog = dialog("Save plot — Optimization profile")
+                button("Plot settings").invoke()
+                profile_dialog = dialog("Plot settings — Optimization profile")
                 profile_tabs = next(w for w in children(profile_dialog) if isinstance(w, ttk.Notebook))
                 assert [profile_tabs.tab(page, "text") for page in profile_tabs.tabs()] == [
                     *app.PLOT_OUTPUT_GROUPS, "Plot-specific",
                 ]
                 button("Cancel", profile_dialog).invoke()
                 root.setvar(ab_entry.cget("textvariable"), "2")
-                assert button("Analysis…").instate(["disabled"])
                 assert menu_state("Analysis…") == "disabled"
                 optimize.invoke()
-                row = results.item(results.get_children()[0], "values")
-                assert float(row[2]) == 2
+                assert float(summary_value("α/β (Gy)")) == 2
                 button("Save α/β", frame).invoke()
                 assert (
                     app.PrescriptionStore(db_path).find_set(app.PROSTATE_SET_NAME)["alpha_beta"]
@@ -1976,7 +1998,6 @@ def check_gui(app, db_path, result):
                 _, prescriptions, _ = view(app.PROSTATE_SET_NAME)
                 assert prescriptions.set(str(original_count - 1), "reference") == "Yes"
                 optimize.invoke()
-                assert button("Analysis…").instate(["!disabled"])
                 button("Analysis…").invoke()
                 analysis = dialog("RD EQD2 — Detailed analysis")
                 analysis_tabs = next(w for w in children(analysis) if isinstance(w, ttk.Notebook))
@@ -1994,290 +2015,84 @@ def check_gui(app, db_path, result):
                 assert "Logistic regression fit" in clinical_text.get("1.0", "end")
                 clinical_subtabs = next(w for w in clinical_widgets if isinstance(w, ttk.Notebook))
                 assert [clinical_subtabs.tab(page, "text") for page in clinical_subtabs.tabs()] == [
-                    "Analysis", "Observations", "Plot"
+                    "Plot", "Analysis", "Observations"
                 ]
-                assert clinical_text.winfo_ismapped()
-                assert not any(isinstance(w, ttk.Panedwindow) for w in clinical_widgets)
-                assert menu_state("Save plot…", analysis) == "disabled"
-                assert menu_state("Print plot…", analysis) == "disabled"
-                clinical_subtabs.select(clinical_subtabs.tabs()[-1])
+                clinical_subtabs.select(clinical_subtabs.tabs()[1])
                 root.update()
-                assert not clinical_text.winfo_ismapped()
-                assert menu_state("Save plot…", analysis) == "normal"
-                assert menu_state("Print plot…", analysis) == "normal"
-                stats_toggle = next(w for w in children(clinical_subtabs)
-                                    if isinstance(w, ttk.Checkbutton) and w.cget("text") == "Show statistics")
-                assert stats_toggle.instate(["!selected"])
-                stats_toggle.invoke()
-                assert stats_toggle.instate(["selected"])
-                save_path = Path(db_path).with_name("saved-clinical.jpg")
-                filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
+                assert clinical_text.winfo_ismapped()
+                assert menu_state("Save plot", analysis) == "disabled"
+                assert menu_state("Print plot", analysis) == "disabled"
+                clinical_subtabs.select(clinical_subtabs.tabs()[0])
+                root.update()
+                assert menu_state("Save plot", analysis) == "normal"
+                assert menu_state("Print plot", analysis) == "normal"
 
-                def output_field(output, label):
-                    caption = next(w for w in children(output)
-                                   if isinstance(w, ttk.Label) and w.cget("text") == label)
-                    return next(w for w in caption.master.winfo_children()
-                                if isinstance(w, (ttk.Entry, ttk.Combobox))
-                                and w.grid_info()["row"] == caption.grid_info()["row"])
+                def output_field(output, text):
+                    label = next(w for w in children(output) if isinstance(w, ttk.Label)
+                                 and w.cget("text") == text)
+                    [field] = label.master.grid_slaves(row=label.grid_info()["row"], column=1)
+                    return field
 
-                def preview_image(output, previous=""):
-                    pane = next(w for w in children(output)
-                                if isinstance(w, ttk.LabelFrame) and w.cget("text") == "Preview")
-                    canvas = next(w for w in pane.winfo_children() if isinstance(w, tk.Canvas))
-                    image_id = next(i for i in canvas.find_all() if canvas.type(i) == "image")
-                    deadline = time.monotonic() + 5
-                    while time.monotonic() < deadline:
-                        root.update()
-                        image = canvas.itemcget(image_id, "image")
-                        if image and image != previous:
-                            return image
-                        time.sleep(0.01)
-                    raise AssertionError("Plot settings preview did not refresh")
+                def checkbutton(output, text):
+                    return next(w for w in children(output) if isinstance(w, ttk.Checkbutton)
+                                and w.cget("text") == text)
 
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — Clinical evaluation")
-                initial_preview = preview_image(output)
-                assert not save_path.exists()
-                location = output_field(output, "Statistics position")
-                assert location.get() == "Top left"
-                legend_location = output_field(output, "Legend position")
-                location.set("Bottom right")
-                assert legend_location.get() == "Top left"
-                legend_location.set("Bottom right")
-                assert location.get() == "Top left"
-                legend_location.set("Best")
-                location.set("Best")
-                assert legend_location.get() == location.get() == "Best"
-                legend_location.set("Bottom right")
-                location.set("Bottom center")
-                assert output_field(output, "Plot title").get() == "Observed local tumor control versus RD EQD2"
-                assert float(output_field(output, "Width (in)").get()) == 7
-                assert float(output_field(output, "Height (in)").get()) == 5.3
+                assert menu_item("Plot settings", analysis)[0] is menu_item("Save plot", analysis)[0]
+                button("Plot settings", analysis).invoke()
+                output = dialog("Plot settings — Clinical evaluation")
                 assert output_field(output, "Font family").get() == "Computer Modern"
-                assert output_field(output, "Legend position").get() == "Bottom right"
-                output_field(output, "File format").set("JPG")
-                resolution = output_field(output, "Raster resolution (ppi)")
-                resolution.delete(0, "end")
-                resolution.insert(0, "96")
-                resolution.insert("end", ".5")
-                assert resolution.get() == "96"
-                clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
-                                     and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
-                assert len(clinical_overlays) == len(app.CLINICAL_OVERLAYS)
-                trend_label = app.CLINICAL_OVERLAYS["show_clinical_trend"]
-                for control in clinical_overlays:
-                    expect_selected = control.cget("text") != trend_label
-                    assert control.instate(["selected"]) == expect_selected
-                    if expect_selected:
-                        control.invoke()
-                updated_preview = preview_image(output, initial_preview)
-                assert not save_path.exists()
-                with patch.object(filedialog, "asksaveasfilename", return_value=""):
-                    button("Save plot…", output).invoke()
-                assert output.winfo_exists() and preview_image(output) == updated_preview
-                assert output_field(output, "Raster resolution (ppi)").get() == "96"
-                with patch.object(filedialog, "asksaveasfilename", return_value=str(save_path)) as save:
-                    button("Save plot…", output).invoke()
-                assert save.call_args.kwargs["initialfile"] == "ObservedLocalTumorControlVersusRDEQD2.jpg"
-                assert save_path.read_bytes().startswith(b"\xff\xd8")
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — Clinical evaluation")
-                assert output_field(output, "File format").get() == "JPG"
-                assert output_field(output, "Raster resolution (ppi)").get() == "96"
-                assert output_field(output, "Statistics position").get() == "Bottom center"
-                clinical_overlays = [w for w in children(output) if isinstance(w, ttk.Checkbutton)
-                                     and w.cget("text") in app.CLINICAL_OVERLAYS.values()]
-                assert all(w.instate(["!selected"]) for w in clinical_overlays)
-                button("Factory defaults", output).invoke()
-                for control in clinical_overlays:
-                    assert control.instate(["selected"]) == (control.cget("text") != trend_label)
                 assert output_field(output, "File format").get() == "PDF"
-                assert output_field(output, "Raster resolution (ppi)").get() == "600"
-                assert output_field(output, "Font family").get() == "Computer Modern"
-                assert output_field(output, "Tick label font size (pt)").get() == "8.5"
-                button("Cancel", output).invoke()
+                marker_labels = checkbutton(output, "Show marker labels")
+                assert marker_labels.instate(["selected"])
+                marker_labels.invoke()
+                output_field(output, "File format").set("JPG")
+                root.setvar(output_field(output, "Raster resolution (ppi)").cget("textvariable"), "96")
+                root.setvar(output_field(output, "Plot title").cget("textvariable"), "Updated clinical figure")
+                button("Done", output).invoke()
+                assert app._plot_preferences(plot_preferences_path)["clinical"]["show_labels"] is False
 
-                def inspect_print(parent, path, title):
+                save_path = Path(db_path).with_name("workspace-clinical.jpg")
+                with patch.object(filedialog, "asksaveasfilename", return_value=str(save_path)) as save:
+                    button("Save plot", analysis).invoke()
+                    assert save.call_args.kwargs["initialfile"] == "ObservedLocalTumorControlVersusRDEQD2.jpg"
+                assert save_path.read_bytes().startswith(b"\xff\xd8")
+
+                def print_figure(_parent, path, title):
                     assert title == "Clinical evaluation"
                     assert Path(path).read_bytes().startswith(b"\x89PNG")
 
-                with patch.object(app, "open_system_print_dialog", side_effect=inspect_print) as printer:
-                    button("Print plot…", analysis).invoke()
-                    print_settings = dialog("Print plot — Clinical evaluation")
-                    preview_image(print_settings)
-                    assert not printer.called
-                    button("Print plot…", print_settings).invoke()
-                    assert printer.call_count == 1
+                with patch.object(app, "open_system_print_dialog", side_effect=print_figure) as printer:
+                    button("Print plot", analysis).invoke()
+                    assert printer.called
+
+                button("Plot settings", analysis).invoke()
+                output = dialog("Plot settings — Clinical evaluation")
+                assert output_field(output, "Plot title").get() == "Updated clinical figure"
+                button("Factory defaults", output).invoke()
+                assert output_field(output, "File format").get() == "PDF"
+                button("Cancel", output).invoke()
+                assert app._plot_preferences(plot_preferences_path)["clinical"]["format"] == "JPG"
 
                 dispersion_tab = next(page for page in analysis_tabs.tabs()
                                       if analysis_tabs.tab(page, "text") == "EQD2 dispersion")
                 analysis_tabs.select(dispersion_tab)
                 root.update()
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — EQD2 dispersion")
-                initial_preview = preview_image(output)
-
-                def overlay_controls(dialog_window):
-                    return [w for w in children(dialog_window) if isinstance(w, ttk.Checkbutton)
-                            and w.cget("text") in app.DISPERSION_OVERLAYS.values()]
-
-                controls = overlay_controls(output)
-                assert len(controls) == len(app.DISPERSION_OVERLAYS)
-                assert all(w.instate(["selected"]) for w in controls)
-                for control in controls:
-                    control.invoke()
-                dispersion_path = Path(db_path).with_name("dispersion-no-lines.pdf")
-                filedialog.asksaveasfilename = lambda **_kwargs: str(dispersion_path)
-                draw_dispersion = app.draw_dispersion_plot
-                rendered = []
-
-                def verify_dispersion(fig, detail, **options):
-                    ax = draw_dispersion(fig, detail, **options)
-                    if options.get("style") is not None:
-                        assert not ax.lines and not ax.patches and len(ax.collections) == 2
-                        rendered.append(True)
-                    return ax
-
-                with patch.object(app, "draw_dispersion_plot", side_effect=verify_dispersion):
-                    preview_image(output, initial_preview)
-                    button("Save plot…", output).invoke()
-                assert len(rendered) == 2 and dispersion_path.read_bytes().startswith(b"%PDF")
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — EQD2 dispersion")
-                assert all(w.instate(["!selected"]) for w in overlay_controls(output))
-                button("Factory defaults", output).invoke()
-                assert all(w.instate(["selected"]) for w in overlay_controls(output))
-                button("Cancel", output).invoke()
-
-                previous = app._plot_preferences(plot_preferences_path)
-                menu, index = menu_item(app.STANDARD_PLOT_ACTION, analysis)
-                menu.invoke(index)
-                standardize = dialog("Standardize plots")
-                assert all(not widget.get() for widget in children(standardize)
-                           if isinstance(widget, (ttk.Entry, ttk.Combobox)))
-                output_field(standardize, "Font family").set("DejaVu Serif")
-                output_field(standardize, "Title font size (pt)").insert(0, "14")
-                output_field(standardize, "Show grid").set("No")
-                output_field(standardize, "Legend position").set("center right")
-                output_field(standardize, "Statistics position").set("Top right")
-                button("Apply to all plots", standardize).invoke()
-                preferences = app._plot_preferences(plot_preferences_path)
-                for kind in app.PLOT_NAMES:
-                    assert preferences[kind] == {
-                        **previous.get(kind, {}), "font_family": "DejaVu Serif",
-                        "title_font": 14.0, "show_grid": False, "legend_location": "center right",
-                        "stats_location": "upper right",
-                    }
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — EQD2 dispersion")
-                assert output_field(output, "Font family").get() == "DejaVu Serif"
-                assert float(output_field(output, "Title font size (pt)").get()) == 14
-                assert output_field(output, "Legend position").get() == "Center right"
-                assert output_field(output, "Statistics position").get() == "Top right"
-                for label in ("Legend position", "Statistics position"):
-                    assert tuple(output_field(output, label).cget("values")) == (
-                        "Best", "Top left", "Top center", "Top right", "Center left", "Center", "Center right",
-                        "Bottom left", "Bottom center", "Bottom right",
-                    )
-                button("Cancel", output).invoke()
-
-                analysis_tabs.select(clinical_tab)
-                clinical_subtabs.select(clinical_subtabs.tabs()[0])
-                root.update()
-                assert menu_state("Save plot…", analysis) == "disabled"
-                assert menu_state("Print plot…", analysis) == "disabled"
-                clinical_subtabs.select(clinical_subtabs.tabs()[-1])
-                root.update()
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — Clinical evaluation")
-                assert output_field(output, "File format").get() == "JPG"
-                assert float(output_field(output, "Title font size (pt)").get()) == 14
-                output_field(output, "Title font size (pt)").delete(0, "end")
-                output_field(output, "Title font size (pt)").insert(0, "15")
-                filedialog.asksaveasfilename = lambda **_kwargs: str(save_path)
-                button("Save plot…", output).invoke()
-                assert app._plot_preferences(plot_preferences_path)["clinical"]["title_font"] == 15
-                menu, index = menu_item(app.STANDARD_PLOT_ACTION, analysis)
-                menu.invoke(index)
-                standardize = dialog("Standardize plots")
-                assert output_field(standardize, "Title font size (pt)").get() == ""
-                output_field(standardize, "Bold title").set("Yes")
-                button("Apply to all plots", standardize).invoke()
-                preferences = app._plot_preferences(plot_preferences_path)
-                assert all(prefs["bold_title"] for prefs in preferences.values())
-                assert preferences["clinical"]["title_font"] == 15
-                assert preferences["profile"]["title_font"] == preferences["dispersion"]["title_font"] == 14
-
-                preferences["dispersion"].update(title="Dispersion title", y_min=10)
-                preferences["profile"]["y_max"] = 150
-                app._write_plot_preferences(plot_preferences_path, preferences)
-                button("Save plot…", analysis).invoke()
-                output = dialog("Save plot — Clinical evaluation")
-                output_field(output, "File format").set("PDF")
-                for label, value in (("Width (in)", "6"), ("Plot title", "Clinical title")):
-                    field = output_field(output, label)
-                    field.delete(0, "end")
-                    field.insert(0, value)
-                button("Apply to all plots", output).invoke()
-                assert output.winfo_exists() and output.grab_current() == output
-                assert output_field(output, "Plot title").get() == "Clinical title"
-                applied = app._plot_preferences(plot_preferences_path)
-                for kind, prefs in applied.items():
-                    assert prefs["format"] == "PDF" and prefs["width_in"] == 6
-                    assert prefs["title_font"] == 15 and not prefs["show_grid"]
-                    assert prefs["y_min"] == prefs["y_max"] == ""
-                    assert {key: value for key, value in prefs.items()
-                            if key not in app._common_plot_settings()} == {
-                        key: value for key, value in preferences[kind].items()
-                        if key not in app._common_plot_settings()
-                    }
-                shared_path = Path(db_path).with_name("shared-settings.pdf")
-                with patch.object(filedialog, "asksaveasfilename", return_value=str(shared_path)):
-                    button("Save plot…", output).invoke()
-                assert shared_path.read_bytes().startswith(b"%PDF")
-                applied = app._plot_preferences(plot_preferences_path)
-                assert applied["clinical"]["format"] == "PDF"
-                assert applied["clinical"]["title"] == "Clinical title"
-
-                applied["profile"]["format"] = "SVG"
-                app._write_plot_preferences(plot_preferences_path, applied)
-                button("Print plot…", analysis).invoke()
-                output = dialog("Print plot — Clinical evaluation")
-                field = output_field(output, "Raster resolution (ppi)")
-                field.delete(0, "end")
-                field.insert(0, "144")
-                button("Apply to all plots", output).invoke()
-                assert output.winfo_exists()
-                button("Cancel", output).invoke()
-                applied = app._plot_preferences(plot_preferences_path)
-                assert all(prefs["ppi"] == 144 for prefs in applied.values())
-                assert applied["profile"]["format"] == "SVG"
-
-                dispersion_subtabs = next(
-                    w for w in children(root.nametowidget(dispersion_tab)) if isinstance(w, ttk.Notebook)
-                )
-                analysis_tabs.select(dispersion_tab)
-                dispersion_subtabs.select(dispersion_subtabs.tabs()[1])
-                root.update()
-                assert menu_state("Save plot…", analysis) == "disabled"
-                assert menu_state("Print plot…", analysis) == "disabled"
-                analysis_tabs.select(clinical_tab)
-                analysis_tabs.event_generate("<<NotebookTabChanged>>")
-                reference_entry = next(
-                    w
-                    for w in children(analysis)
-                    if isinstance(w, ttk.Entry) and w.cget("width") == 9
-                )
+                button("Plot settings", analysis).invoke()
+                output = dialog("Plot settings — EQD2 dispersion")
+                reference_entry = output_field(output, "Reference EQD2 (Gy)")
                 expected = app.build_analysis(
                     app.analyze_selected(
                         [dict(saved, alpha_beta=2.0, prescriptions=saved["prescriptions"][1:])],
-                        app.DEFAULT_Q_START,
-                        app.DEFAULT_Q_END,
-                        float(step_entry.get()),
-                        solver="grid",  # The desktop test selected Full grid search above.
+                        app.DEFAULT_Q_START, app.DEFAULT_Q_END, float(step_entry.get()), solver="grid"
                     )["sets"][0]
                 )["reference"]
                 assert abs(float(reference_entry.get()) - expected) < 1e-8
+                checkbutton(output, "Show marker labels").invoke()
+                button("Apply to all plots", output).invoke()
+                preferences = app._plot_preferences(plot_preferences_path)
+                assert all(not preferences[kind]["show_labels"] for kind in app.PLOT_NAMES)
+                assert preferences["clinical"]["title"] == "Updated clinical figure"
+
                 for owner in (analysis, root):
                     menu, index = menu_item("Export results…", owner)
                     menu.invoke(index)
@@ -2303,12 +2118,10 @@ def check_gui(app, db_path, result):
                 optimize.invoke()
                 button("Analysis…").invoke()
                 analysis = dialog("RD EQD2 — Detailed analysis")
-                reference_entry = next(
-                    w
-                    for w in children(analysis)
-                    if isinstance(w, ttk.Entry) and w.cget("width") == 9
-                )
-                assert float(reference_entry.get()) == 78
+                button("Plot settings", analysis).invoke()
+                output = dialog("Plot settings — EQD2 dispersion")
+                assert float(output_field(output, "Reference EQD2 (Gy)").get()) == 78
+                button("Cancel", output).invoke()
                 analysis.destroy()
                 button("New prescription set").invoke()
                 editor = dialog("New prescription set")

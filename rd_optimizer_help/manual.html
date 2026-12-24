@@ -54,10 +54,10 @@
   <ol>
     <li>In the <strong>Prescription sets</strong> sidebar, select <strong>Prostate — 10 prescriptions</strong>.
       Open its tab under <strong>Prescriptions</strong> and check <strong>Include all prescriptions</strong>.</li>
-    <li>Use <strong>α/β (Gy)</strong> = 1.5 and choose <strong>Grid + Brent</strong> in <strong>Optimization settings</strong>.
+    <li>Use <strong>α/β (Gy)</strong> = 1.5 and choose <strong>Grid + Brent</strong> in <strong>Optimization</strong>.
       Select the sum of squared deviations objective with search start 0.001 Gy, end 50 Gy, step 0.001 Gy,
       and profile tolerance 5%. To match the manuscript grid exactly, change the search start to 0 Gy.</li>
-    <li>Click <strong>Run optimization</strong>. When <strong>Results</strong> opens, check the
+    <li>Click <strong>Optimize</strong>. When <strong>Results</strong> opens, check the
       <strong>Calibration summary</strong>. This example gives D<sub>q</sub> ≈ 3.4833 Gy, a mean RD EQD2
       of 75.59 Gy, and a sample standard deviation of 2.96 Gy.</li>
     <li>Open <strong>EQD2 dispersion</strong> to see how the RD and LQ values vary with dose per fraction.
@@ -127,7 +127,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     <li>Set <strong>Profile tolerance (%)</strong> to control the reported bounds around the selected fit.
       The tolerance is applied to sample SD for SSE optimization, and to EQD2 range for range
       optimization. The default is 5%.</li>
-    <li>Click <strong>Run optimization</strong> or press <strong>Ctrl+R</strong> to fit the selected set.
+    <li>Click <strong>Optimize</strong> or press <strong>Ctrl+R</strong> to fit the selected set.
       For longer runs, <strong>Cancel</strong> or <strong>Esc</strong> requests a stop
       at the next calculation checkpoint.</li>
   </ol>
@@ -148,12 +148,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     means a profile-tolerance crossing lies beyond the displayed interval on at least one side.
     <a href="#optimization">Review the search interval</a> when either status appears.</p>
   <h3 id="dispersion">EQD2 dispersion</h3>
-  <p>Open <strong>Results → EQD2 dispersion</strong> and use <strong>Optimized set</strong> to choose
-    the set shown. The horizontal axis gives dose per fraction, and the vertical axis gives EQD2.
-    Toggle <strong>Show LQ EQD2</strong>, <strong>Point labels</strong>, and
-    <strong>95% confidence intervals</strong> for the model means as needed. To override the comparison
-    line, enter a positive <strong>Reference EQD2 (Gy)</strong> and click <strong>Apply</strong>.
-    Clear the field and click <strong>Apply</strong> to hide the line.</p>
+  <p>Open <strong>Results → EQD2 dispersion</strong> for the fitted set. The horizontal axis gives
+    dose per fraction, and the vertical axis gives EQD2. Toggle <strong>Show LQ EQD2</strong>,
+    <strong>Show marker labels</strong>, and <strong>Show 95% confidence intervals</strong> in
+    <strong>Plot settings</strong>. Enter a positive <strong>Reference EQD2 (Gy)</strong> to override
+    the comparison line. Clear that field to hide the line.</p>
   <h3 id="analysis-window">Prescription values and summary statistics</h3>
   <p>Under <strong>Results → EQD2 dispersion</strong>, open <strong>Prescription values</strong>
     for RD and LQ BED and EQD2 by schedule. Prescriptions are represented as
@@ -175,8 +174,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       to include and run the optimization.</li>
     <li>Open <strong>Observations</strong> within <strong>Clinical evaluation</strong> to see
       the recorded percentage alongside dose per fraction and both models’ EQD2 and BED. Select two or more rows to compare dose per fraction, EQD2 spans and the difference in local control in percentage points. Click <strong>Select cluster</strong> to compare the observations enclosed in the plot rectangle. Selections leave the calibration unchanged. The selected rows and comparison are included in <a href="#export-data">Export results</a>.</li>
-    <li>Open <strong>Results → Clinical evaluation → Analysis</strong> and choose the
-      <strong>Optimized set</strong>. Review the observation count, means, ranges, and, when defined,
+    <li>Open <strong>Results → Clinical evaluation → Analysis</strong>. Review the observation count, means, ranges, and, when defined,
       the fitted linear trend and R².</li>
     <li>Open <strong>Plot</strong> within <strong>Clinical evaluation</strong>. Each included row with
       an outcome contributes a point at its fitted RD EQD2 and observed local control. Select
@@ -206,8 +204,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
     current fit and shows the sample SD or EQD2 range at the optimum and at the tolerance. The span is the distance between crossings. The mean gradients follow increasing <em>q</em> from the lower crossing to the minimum and then to the upper crossing. A missing crossing gives N/A on that side.</p>
   <h3 id="sensitivity">Leave-one-out robustness and sensitivity to α/β</h3>
   <ol>
-    <li>In <strong>Results → Robustness</strong>, select the <strong>Optimized set</strong>.
-      Enter one or more comma-separated positive α/β values in Gy and click
+    <li>In <strong>Results → Robustness</strong>, enter one or more comma-separated positive α/β values in Gy and click
       <strong>Run robustness analysis</strong>.</li>
     <li>Open <strong>Leave-one-out robustness</strong> for a set with at least three included
       prescriptions. Each row gives the refitted D<sub>q</sub> after one prescription is omitted,
@@ -219,9 +216,11 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   </ol>
   <h2 class="rule" id="simulation">7. Run the p-value test</h2>
   <ol>
-    <li>Open <strong>p-value test</strong> at any time. Set the total number of sets <strong>M</strong> (including the reference) and the random seed. The defaults are 1,000,000 and 0.</li>
+    <li>After optimization, open <strong>Monte Carlo</strong>. Set the total number of sets <strong>M</strong> (including the reference) and the random seed. The defaults are 1,000,000 and 0.</li>
     <li>Sampling starts at 1–100 Gy and 1–100 fractions. Selecting a set or changing its checked rows fills in their ranges. Edit any bound or use <strong>Set to prescription set bounds</strong> and <strong>Use 1 to 100</strong> to switch ranges.</li>
-    <li>With at least two included prescriptions the test fits the reference automatically when needed. To work independently, choose <strong>Enter reference values manually</strong> and supply the set size N, α/β and reference EQD2 sample SD in Gy. This mode is automatic with fewer than two rows. Use the same coordinate, solver, objective, bounds and applicable step that produced the reference SD.</li>
+    <li>The test uses the sample SD from the current fit. To compare against a separate reference,
+      choose <strong>Enter reference values manually</strong> and supply N, α/β and the reference
+      sample EQD2 SD. Manual comparisons are separate from the calibration summary.</li>
     <li>Click <strong>Run simulation</strong>. Below the bounds, read the number of generated sets meeting the SD criterion, B including the reference, and the lower-tail p-value B/M. For two runs on the same selected set with different bounds and the same M and seed, the previous result and larger p-value also appear.</li>
     <li>Use <strong>Export Monte Carlo CSV…</strong> for the last displayed run. Manual results remain separate from the fit used for the <a href="#report">complete report</a>.</li>
   </ol>
@@ -234,24 +233,25 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <ol>
     <li>Show the plot you want to output. For a clinical figure, choose
       <strong>Clinical evaluation → Plot</strong>.</li>
-    <li>Choose <strong>File → Save plot…</strong> (<strong>Ctrl+S</strong>) or
-      <strong>File → Print plot…</strong> (<strong>Ctrl+P</strong>).</li>
+    <li>Double-click the plot, right-click and choose <strong>Plot settings</strong>, or open
+      <strong>Plots → Plot settings</strong>.</li>
     <li>Use <strong>Output</strong> for file type, size, resolution, and cropping.
       Use <strong>Titles &amp; axes</strong>, <strong>Typography</strong>, and
       <strong>Appearance</strong> for text, limits, fonts, legend, grid, and styling.
-      Set <strong>Point labels font size (pt)</strong> under <strong>Typography</strong>.
+      Set <strong>Marker labels font size (pt)</strong> under <strong>Typography</strong>.
       Leave axis limits blank for automatic scaling. Review the live preview as you edit.</li>
     <li>Use <strong>Plot-specific</strong> for figure overlays. The profile controls objective
-      curves, minima, and bounds. Dispersion controls RD and LQ trends, means, reference line,
+      curves, minima, and bounds. Use <strong>Levels above minimum (%)</strong> for horizontal
+      guides relative to the minimum sample SD or EQD2 range. Dispersion controls RD and LQ trends, means, reference line,
       RD SD band, and trend equations. Clinical controls the observed mean, linear fit, cluster,
       logistic regression fit, and its 95% confidence band. The dispersion and clinical plots each
       have their own <strong>Statistics position</strong> under <strong>Plot-specific</strong>.</li>
-    <li>Click <strong>Save plot…</strong> to choose the output file, or <strong>Print plot…</strong>
-      to open the system print dialog. Linux printing uses GTK 3 and Cairo.</li>
+    <li>Click <strong>Done</strong> to keep the settings. Use <strong>Plots → Save plot</strong>
+      (<strong>Ctrl+S</strong>) to open the file picker or <strong>Plots → Print plot</strong>
+      (<strong>Ctrl+P</strong>) to print the current plot.</li>
   </ol>
-  <p><strong>Apply to all plots</strong> copies shared settings to the three plots and keeps the
-    dialog open. Each plot retains its own title, axis labels, and figure-specific controls.
-    For changes to selected shared settings, use <strong>Edit → Standardize plots…</strong>.
+  <p><strong>Apply to all plots</strong> copies shared settings to the three plots.
+    Each plot retains its own title, axis labels, and figure-specific controls.
     <strong>Factory defaults</strong> restores the active plot's defaults. The default output
     is a 7 × 5.3 in PDF at 600 ppi, with Computer Modern and no cropping.</p>
   <h3 id="export-data">Export tables or a reusable prescription set</h3>
@@ -266,8 +266,7 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
       preserve its marker.</li>
   </ul>
   <h3 id="report">Export a complete report</h3>
-  <p>Select the intended <strong>Optimized set</strong> and choose
-    <strong>File → Export complete report…</strong>. Choose Word, PDF, or LaTeX and click
+  <p>Choose <strong>File → Export complete report…</strong> for the current fit. Choose Word, PDF, or LaTeX and click
     <strong>Export…</strong>. The report includes prescription values, calibration descriptors,
     EQD2 dispersion, the optimization profile, leave-one-out recalibration and RMSE, and α/β
     sensitivity. For sets with recorded local control, it adds the observation table and plot,
@@ -281,19 +280,19 @@ Schedule with no outcome,80,40,Example,1.5,0,</pre>
   <table>
     <thead><tr><th scope="col">What you see</th><th scope="col">What to check</th></tr></thead>
     <tbody>
-      <tr><td><strong>Run optimization</strong> is disabled</td><td>Select a set in the sidebar and
+      <tr><td><strong>Optimize</strong> is disabled</td><td>Select a set in the sidebar and
         <a href="#included-rows">include at least two rows</a> in it.</td></tr>
       <tr><td>Results are cleared after an edit</td><td>Changes to the selected set, inputs, or search settings
-        invalidate the old fit. Click <strong>Run optimization</strong> again.</td></tr>
+        invalidate the old fit. Click <strong>Optimize</strong> again.</td></tr>
       <tr><td>The search grid has too many points</td><td>Increase <strong>Search step (Gy)</strong>
         or narrow the <a href="#optimization">search interval</a>.</td></tr>
       <tr><td>Clinical analysis has no points</td><td>Check that the chosen set has included rows with
         recorded <a href="#clinical">local control percentages</a> and rerun the fit after editing.</td></tr>
-      <tr><td><strong>Save plot…</strong> or <strong>Print plot…</strong> is disabled</td><td>Switch
+      <tr><td><strong>Save plot</strong> or <strong>Print plot</strong> is disabled</td><td>Switch
         to the figure you want. In <strong>EQD2 dispersion</strong> or <strong>Clinical evaluation</strong>,
         select <strong>Plot</strong>.</td></tr>
-      <tr><td>Part of a panel is out of view</td><td>Drag the workspace dividers to resize the sidebar
-        and its panels. Scroll within the list, table, form, or analysis summary.</td></tr>
+      <tr><td>Part of a panel is out of view</td><td>Drag the divider between the prescription sets and optimization settings.
+        Collapse either sidebar with its arrow to give the workspace more room.</td></tr>
     </tbody>
   </table>
   <p><strong>Ctrl+N</strong> creates a set, <strong>Ctrl+O</strong> opens CSV import, and

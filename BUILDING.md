@@ -16,7 +16,7 @@ For headless Linux, install Tk, Xvfb, and xauth, then run `xvfb-run -a python to
 2. In GitHub, open **Actions → Build desktop apps → Run workflow**.
 3. Select **main** and click **Run workflow**.
 
-The [manual workflow](.github/workflows/desktop-release.yml) builds and verifies Windows x64, macOS Apple silicon, macOS Intel, and Linux x64 packages. After all four builds pass, it uploads the packages and SHA-256 checksums to a draft release and publishes it after all uploads succeed. Runs on other branches provide packages as downloadable workflow artifacts.
+The [manual workflow](.github/workflows/desktop-release.yml) builds and verifies the Windows x64 executable. It uploads the executable and its SHA-256 checksum to a draft release, then publishes it after both uploads succeed. The [README download link](README.md#download-for-windows) follows the latest release. Runs on other branches provide a downloadable Windows workflow artifact.
 
 ## Sign a local Windows Debug build
 

@@ -2,18 +2,12 @@
 
 RD EQD2 Optimizer fits the Resilience–Depletion (RD) descriptor Dq at a fixed α/β by minimizing the dispersion of equivalent doses in 2 Gy fractions (EQD2). It compares RD and linear–quadratic (LQ) EQD2 and biologically effective dose (BED), checks calibration robustness, and summarizes the local tumor control percentages supplied with a prescription set.
 
-## Run the app
+## Download for Windows
 
-Download a package from the [latest desktop release](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest). Each package includes the Python runtime and dependencies.
+Open the portable executable on Windows x64. The download includes Python and the app's dependencies.
 
-| Platform | Download | Launch |
-| --- | --- | --- |
-| Windows x64 | [Portable executable](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-Windows-x86_64.exe) | Open the downloaded `.exe`. |
-| macOS Apple silicon | [App archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-macOS-arm64.zip) | Extract the archive and open `RD_EQD2_Optimizer.app`. |
-| macOS Intel | [App archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-macOS-x86_64.zip) | Extract the archive and open `RD_EQD2_Optimizer.app`. |
-| Linux x64 | [Executable archive](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-Linux-x86_64.tar.gz) | Extract the archive and run `./RD_EQD2_Optimizer` from a graphical session. |
-
-The Linux package targets Ubuntu 22.04 and compatible desktop distributions. The Windows executable is unsigned and the macOS packages are unnotarized. [SHA-256 checksums](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/SHA256SUMS.txt)
+- [Download RD EQD2 Optimizer for Windows x64](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/RD_EQD2_Optimizer-Windows-x86_64.exe)
+- [SHA-256 checksum](https://github.com/JoliverApps/RD_Dq_Optimizer/releases/latest/download/SHA256SUMS.txt)
 
 ### Run from Python
 
@@ -35,11 +29,13 @@ python rd_eqd2_optimizer.py
 
 1. Select a prescription set in the sidebar. The app includes a ten-prescription prostate preset. Use **New set** or **Import…** to work with your own prescriptions.
 2. In **Prescriptions**, check the schedules to include and enter a positive α/β for each selected set.
-3. Set the search interval and objective in **Optimization settings**, then click **Run optimization**.
+3. Set the search interval and objective in **Optimization**, then click **Optimize**.
 4. Open **Results → EQD2 dispersion** for per-prescription values and side-by-side RD and LQ statistics. In **Clinical evaluation → Observations**, select any two or more rows to compare dose per fraction, EQD2 and local control. Prescriptions are expressed as $(D,n)$, with total dose $D$ in Gy and $n$ fractions. Dose per fraction is $d=D/n$.
 5. Open **Robustness** for the calibration span and its signed mean gradients, leave-one-out means and sample SDs, and changes in Dq with α/β. **Clinical evaluation** plots a logistic regression fit across the displayed RD EQD2 range and reports BED₅₀, EQD2₅₀, and γ₅₀ when a positive midpoint can be estimated.
-6. Open **p-value test** anytime. Sampling starts at 1–100 Gy and 1–100 fractions. Selecting a set loads its bounds. The test can fit the reference automatically or use a manually supplied N, α/β and EQD2 sample SD. Set M and the random seed, then click **Run simulation**.
+6. After fitting the set, open **Monte Carlo** to compare simulated sets with the fitted sample SD. Set the sampling bounds, M and random seed, then click **Run simulation**. The calibration summary displays the fitted set's p-value when the simulation finishes.
 7. Choose **File → Export complete report…** for Word, PDF, or LaTeX. The report includes prescription and calibration tables, figures, the Monte Carlo p-value test, leave-one-out recalibration and RMSE, α/β sensitivity, and a clinical summary when observations are available.
+
+Use the sidebar arrows to collapse setup and the calibration summary. Drag the divider between the saved sets and optimization settings to resize them. Drag tabs to reorder them, or use their right-click menu. Double-click a plot or choose **Plots → Plot settings** to edit it. **Save plot** and **Print plot** use the settings shown in the workspace.
 
 ## One-dimensional optimization
 
@@ -55,6 +51,10 @@ The desktop and command line default to full grid search. Existing Python calls 
 python rd_eqd2_optimizer.py --batch --ab 1.5 --coordinate dq --solver hybrid --objective sse
 python rd_eqd2_optimizer.py --batch --ab 1.5 --coordinate r --r-start -1 --r-end 0.999 --r-step 0.001 --solver grid --objective range
 ```
+
+## Publish a Windows release
+
+Open [Actions → Build desktop apps](https://github.com/JoliverApps/RD_Dq_Optimizer/actions/workflows/desktop-release.yml), choose **Run workflow**, and select `main`. When the build succeeds, the download link above points to the new Windows executable.
 
 ## Documentation
 

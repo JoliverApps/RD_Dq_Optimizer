@@ -38,7 +38,7 @@ SIMULATION_BOUND_KEYS = (
 DEFAULT_SIMULATION_BOUNDS = dict(zip(SIMULATION_BOUND_KEYS, (1, 100, 1, 100), strict=True))
 MONTE_CARLO_TEST = "Monte Carlo"
 RESULT_ANALYSIS_TABS = ("EQD2 dispersion", "Clinical evaluation", "Robustness")
-P_VALUE_TAB = "p-value test"
+P_VALUE_TAB = "Monte Carlo"
 
 # Symbolic signed-RD reconstruction and cumulative-hazard ratio.
 AB = sp.symbols("alpha_over_beta", positive=True, real=True)
@@ -760,6 +760,8 @@ DEFAULT_PLOT_SETTINGS = {
     "show_curves": True,
     "show_bounds": True,
     "show_minimum": True,
+    "show_labels": True,
+    "profile_levels": "",
     "show_summary": True,
     "tight_crop": False,
     "width_in": 7.0,
@@ -808,6 +810,18 @@ PLOT_NUMBER_LIMITS = {
 }
 
 
+def _profile_level_percentages(text):
+    if not str(text).strip():
+        return []
+    try:
+        levels = sorted({float(item.strip()) for item in str(text).split(",")})
+    except ValueError as exc:
+        raise ValueError("Enter comma-separated percentages, such as 5, 10, 20.") from exc
+    if any(not math.isfinite(level) or level <= 0 for level in levels):
+        raise ValueError("Percentages must be positive and finite.")
+    return levels
+
+
 def normalized_plot_settings(values=None):
     """Return a validated plotting configuration, independent of the model."""
     from matplotlib.colors import to_rgba
@@ -828,6 +842,7 @@ def normalized_plot_settings(values=None):
         "show_curves",
         "show_bounds",
         "show_minimum",
+        "show_labels",
         "show_summary",
         "tight_crop",
     ):
@@ -865,6 +880,9 @@ def normalized_plot_settings(values=None):
                 raise ValueError(
                     f"{key.replace('_', ' ').capitalize()} must be a valid Matplotlib color (e.g., #1f77b4)."
                 ) from exc
+    cfg["profile_levels"] = ", ".join(
+        f"{level:.15g}" for level in _profile_level_percentages(cfg["profile_levels"])
+    )
     for key in ("y_min", "y_max"):
         if cfg[key] is None or str(cfg[key]).strip() == "":
             cfg[key] = ""
@@ -1678,12 +1696,32 @@ def draw_range_plot(ax, result):
                 color=color,
             )
             minima.append((xfit, values[i]))
+            if settings["show_labels"]:
+                ax.annotate("Minimum", (xfit, values[i]), xytext=(5, 5),
+                            textcoords="offset points", color=color, clip_on=True,
+                            fontproperties=_plot_font(settings, settings["point_label_font"]))
             if settings["show_curves"] and minimum_handle is None:
                 marker.set_label("Minimum")
                 minimum_handle = marker
             elif not settings["show_curves"]:
                 marker.set_label(label)
                 legend_handles.append(marker)
+        # SSE is proportional to sample SD squared for a fixed set.
+        power = 2 if method == "sse" else 1
+        if values[i] > 0:
+            max_ratio = (float(np.max(values)) / float(values[i])) ** (1 / power)
+            for percent in _profile_level_percentages(settings["profile_levels"]):
+                ratio = 1 + percent / 100
+                if ratio >= max_ratio:
+                    break
+                level = float(values[i]) * ratio ** power
+                ax.axhline(level, color=bounds_color, linestyle=":", alpha=0.65,
+                           linewidth=settings["bounds_width"])
+                if settings["show_labels"]:
+                    ax.annotate(f"+{percent:g}%", (0.98, level), xycoords=ax.get_yaxis_transform(),
+                                xytext=(0, 3), textcoords="offset points", ha="right",
+                                color=bounds_color, annotation_clip=True,
+                                fontproperties=_plot_font(settings, settings["point_label_font"]))
         lower, upper = r["profile_bounds"]
         if coordinate == "r" and lower is not None and upper is not None:
             lower, upper = rd_parameters(r["ab"], [lower, upper])[0]
@@ -4156,27 +4194,18 @@ def add_manual_menu(parent, menubar):
     return help_menu
 
 
-def add_plot_edit_menu(parent, menubar, settings_path):
-    import tkinter as tk
-
-    if settings_path is not None:
-        edit_menu = tk.Menu(menubar, tearoff=False)
-        menubar.add_cascade(label="Edit", menu=edit_menu)
-        edit_menu.add_command(label=STANDARD_PLOT_ACTION,
-                              command=lambda: standardize_plots_dialog(parent, settings_path))
-
-
 def plot_output_defaults(kind, data=None, display=None):
     display = display or {}
     if kind == "profile":
         method = data["method"] if data is not None else "sse"
+        fit = data["sets"][0]["result"] if data and "sets" in data else data
         style = dict(DEFAULT_PLOT_SETTINGS, title=DEFAULT_PLOT_TITLES[method],
-                     x_label=(r"Search parameter $r$" if data and data.get("coordinate") == "r"
+                     x_label=(r"Search parameter $r$" if fit and fit.get("coordinate") == "r"
                               else PLOT_Q_LABEL), y_label=PLOT_Y_LABELS[method])
     else:
         style = {key: value for key, value in DEFAULT_PLOT_SETTINGS.items()
                  if key not in ("show_curves", "show_bounds", "show_minimum",
-                                "bounds_color", "bounds_width", "bounds_alpha")}
+                                "bounds_color", "bounds_width", "bounds_alpha", "profile_levels")}
         style.update(show_labels=display.get("show_labels", True),
                      line_style="Default", line_width="", minimum_size=7.75 if kind == "dispersion" else 6.63,
                      curve_color="#1f77b4" if kind == "dispersion" else "#16384b",
@@ -4188,6 +4217,7 @@ def plot_output_defaults(kind, data=None, display=None):
                 title="RD and LQ EQD2 versus dose per fraction" if has_lq else "RD EQD2 versus dose per fraction",
                 x_label=DISPERSION_X_LABEL, y_label=DISPERSION_Y_LABEL,
                 show_lq=show_lq, show_ci=display.get("show_ci", True), show_summary=True,
+                reference="" if data is None or data["reference"] is None else data["reference"],
             )
             style.update(dict.fromkeys(DISPERSION_OVERLAYS, True))
         else:
@@ -4247,6 +4277,11 @@ def _plot_output_style(values, defaults):
     validated = normalized_plot_settings(values)
     for key in defaults.keys() - validated.keys() - {"format", "ppi"}:
         validated[key] = values[key]
+    if "reference" in defaults:
+        reference = str(values["reference"]).strip()
+        validated["reference"] = float(reference) if reference else ""
+        if reference and (not math.isfinite(validated["reference"]) or validated["reference"] <= 0):
+            raise ValueError("Reference EQD2 must be positive, or blank.")
     validated["format"] = values["format"]
     if validated["format"] not in IMAGE_FORMATS:
         raise ValueError("Select an image format.")
@@ -4264,24 +4299,26 @@ PLOT_OUTPUT_GROUPS = {
     "Typography": [("font_family", "Font family"), ("title_font", "Title font size (pt)"),
                    ("axis_font", "Axis label font size (pt)"), ("tick_font", "Tick label font size (pt)"),
                    ("legend_font", "Legend font size (pt)"),
-                   ("point_label_font", "Point labels font size (pt)"),
+                   ("point_label_font", "Marker labels font size (pt)"),
                    ("summary_font", "Statistics font size (pt)"),
                    ("bold_title", "Bold title"), ("bold_axis_labels", "Bold axis labels")],
     "Appearance": [("show_legend", "Show legend"), ("show_grid", "Show grid"),
-                   ("show_summary", "Show statistics"), ("legend_location", "Legend position"),
+                   ("show_summary", "Show statistics"), ("show_labels", "Show marker labels"),
+                   ("legend_location", "Legend position"),
                    ("stats_location", "Statistics position"),
                    ("curve_color", "Primary series color"), ("minimum_size", "Marker size (pt)"),
                    ("line_style", "Line style"), ("line_width", "Line width (pt, optional)"),
                    ("grid_style", "Grid line style"), ("grid_alpha", "Grid line opacity")],
 }
 PLOT_SPECIFIC_FIELDS = {
-    "profile": [("show_curves", "Show objective function curves"), ("show_bounds", "Show profile bounds"),
+    "profile": [("profile_levels", "Levels above minimum (%)"),
+                ("show_curves", "Show objective function curves"), ("show_bounds", "Show profile bounds"),
                 ("show_minimum", "Show minimum markers"), ("bounds_color", "Profile bounds color (optional)"),
                 ("bounds_width", "Profile bounds line width (pt)"), ("bounds_alpha", "Profile band opacity")],
-    "dispersion": [("show_labels", "Show point labels"), ("show_lq", "Show LQ EQD2"),
+    "dispersion": [("reference", "Reference EQD2 (Gy)"), ("show_lq", "Show LQ EQD2"),
                    ("show_ci", "Show 95% confidence intervals"),
                    *DISPERSION_OVERLAYS.items()],
-    "clinical": [("show_labels", "Show point labels"), *CLINICAL_OVERLAYS.items(),
+    "clinical": [*CLINICAL_OVERLAYS.items(),
                  ("show_logistic", "Show logistic regression fit"),
                  ("show_logistic_ci", "Show logistic regression 95% CI")],
 }
@@ -4292,7 +4329,6 @@ PLOT_OUTPUT_CHOICES = {
     "legend_location": tuple(PLOT_POSITION_CHOICES.values()),
     "stats_location": tuple(PLOT_POSITION_CHOICES.values()),
 }
-STANDARD_PLOT_ACTION = "Standardize plots…"
 
 
 def _plot_field_text(key, value):
@@ -4353,7 +4389,7 @@ def _standardize_plot_preferences(path, fields):
     return preferences
 
 
-def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), printing=False):
+def _plot_settings_tabs(notebook, variables, *, kind):
     import tkinter as tk
     from tkinter import ttk
 
@@ -4375,7 +4411,7 @@ def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), print
                 variables[key].trace_remove("write", trace)
 
     notebook.bind("<Destroy>", release_position_traces, add="+")
-    groups = PLOT_OUTPUT_GROUPS if kind is None else {
+    groups = {
         **PLOT_OUTPUT_GROUPS, "Plot-specific": PLOT_SPECIFIC_FIELDS[kind],
     }
     for group, fields in groups.items():
@@ -4392,246 +4428,185 @@ def _plot_settings_tabs(notebook, variables, *, kind=None, batch_flags=(), print
                     row=row, column=0, columnspan=2, sticky="w", pady=5
                 )
                 continue
-            system_print = key == "format" and printing
-            ttk.Label(body, text="Output" if system_print else label).grid(
-                row=row, column=0, sticky="w", padx=(0, 12), pady=5
-            )
-            choices = ("Yes", "No") if key in batch_flags else PLOT_OUTPUT_CHOICES.get(key)
-            if system_print:
-                widget = ttk.Label(body, text="System print dialog")
-            elif choices:
-                if batch_flags:
-                    choices = ("", *choices)
+            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=5)
+            choices = PLOT_OUTPUT_CHOICES.get(key)
+            if choices:
                 widget = ttk.Combobox(body, textvariable=var, values=choices, state="readonly")
             else:
                 widget = ttk.Entry(body, textvariable=var)
-                if key in PLOT_NUMBER_LIMITS or key in ("ppi", "y_min", "y_max"):
-                    _validate_numeric_entry(widget, integer=key == "ppi", signed=key in ("y_min", "y_max"))
+                if key in PLOT_NUMBER_LIMITS or key in ("ppi", "y_min", "y_max", "profile_levels", "reference"):
+                    _validate_numeric_entry(widget, integer=key == "ppi",
+                                            signed=key in ("y_min", "y_max"),
+                                            series=key == "profile_levels")
             widget.grid(row=row, column=1, sticky="ew", pady=5)
         _bind_vertical_scroll(viewport, viewport)
 
 
-def standardize_plots_dialog(parent, settings_path):
-    import tkinter as tk
-    from tkinter import messagebox, ttk
+def _workspace_plot_defaults(kind, data):
+    display = {"show_logistic": True} if kind == "clinical" else None
+    return plot_output_defaults(kind, data, display)
 
-    dialog = tk.Toplevel(parent)
-    dialog.title("Standardize plots")
-    dialog.transient(parent)
-    dialog.geometry("625x485")
-    dialog.minsize(480, 330)
-    dialog.grab_set()
-    wrapper = ttk.Frame(dialog, padding=12)
-    wrapper.pack(fill="both", expand=True)
-    ttk.Label(wrapper, wraplength=450, text=(
-        "Apply filled fields to all three plot types. Blank fields keep their current values "
-        "unless the legend and statistics swap positions."
-    )).pack(anchor="w", pady=(0, 10))
-    notebook = ttk.Notebook(wrapper)
-    notebook.pack(fill="both", expand=True)
-    common = _common_plot_settings()
-    variables = {key: tk.StringVar(dialog) for key in common}
-    flags = {key for key, value in common.items() if isinstance(value, bool)}
-    _plot_settings_tabs(notebook, variables, batch_flags=flags)
-    notebook.select(notebook.tabs()[2])
 
-    def apply():
-        fields = {}
-        for key, var in variables.items():
-            value = var.get().strip()
-            if value:
-                fields[key] = value == "Yes" if key in flags else value
-        try:
-            _standardize_plot_preferences(settings_path, fields)
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Standardize plots", str(exc), parent=dialog)
+def _workspace_plot_style(kind, data, path):
+    defaults = _workspace_plot_defaults(kind, data)
+    try:
+        return _plot_output_style(defaults | _plot_preferences(path).get(kind, {}), defaults)
+    except (ValueError, TypeError):
+        return defaults
+
+
+def _analysis_plot_options(kind, style):
+    overlays = DISPERSION_OVERLAYS if kind == "dispersion" else CLINICAL_OVERLAYS
+    options = {key: style[key] for key in (*overlays, "show_labels", "show_summary")}
+    if kind == "dispersion":
+        return dict(options, show_lq=style["show_lq"], show_ci=style["show_ci"],
+                    reference=style["reference"] or None)
+    return dict(options, show_logistic=style["show_logistic"], show_logistic_ci=style["show_logistic_ci"])
+
+
+def _render_plot_output(kind, data, settings, filename):
+    if kind == "profile":
+        export_image(dict(data, plot_settings=settings), filename, ppi=settings["ppi"])
+    else:
+        _export_analysis_plot(kind, data, filename, settings["ppi"], style=settings,
+                              **_analysis_plot_options(kind, settings))
+
+
+def _output_workspace_plot(parent, kind, data, settings, printing=False):
+    """Use the style and view already applied to the displayed plot."""
+    import tempfile
+    from tkinter import filedialog, messagebox
+
+    try:
+        if printing:
+            with tempfile.TemporaryDirectory(prefix="rd-plot-") as folder:
+                path = Path(folder) / "plot.png"
+                _render_plot_output(kind, data, settings, path)
+                open_system_print_dialog(parent, path, PLOT_NAMES[kind])
             return
+        fmt = settings["format"]
+        suffix = IMAGE_FORMATS[fmt]
+        path = filedialog.asksaveasfilename(
+            parent=parent, title="Save plot", defaultextension=suffix,
+            initialfile=_plot_filename(kind, data, suffix, show_lq=settings.get("show_lq", True)),
+            filetypes=[(fmt, "*" + suffix)],
+        )
+        if path:
+            if Path(path).suffix.casefold() != suffix:
+                raise ValueError(f"Use a {suffix} filename for {fmt}.")
+            _render_plot_output(kind, data, settings, path)
+    except Exception as exc:
+        messagebox.showerror("Print plot" if printing else "Save plot", str(exc), parent=parent)
+
+
+def bind_plot_settings(widget, callback):
+    import tkinter as tk
+
+    menu = tk.Menu(widget, tearoff=False)
+    menu.add_command(label="Plot settings", command=callback)
+
+    def context(event):
+        menu.tk_popup(event.x_root, event.y_root)
+        return "break"
+
+    widget.bind("<Double-Button-1>", lambda _event: callback(), add="+")
+    widget.bind("<Button-3>", context, add="+")
+    if widget.tk.call("tk", "windowingsystem") == "aqua":
+        widget.bind("<Button-2>", context, add="+")
+        widget.bind("<Control-Button-1>", context, add="+")
+
+
+def plot_settings_dialog(parent, kind, data, path, initial, preview, apply, refresh_all):
+    """Preview settings on the workspace plot and restore its style on cancellation."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    defaults = _workspace_plot_defaults(kind, data)
+    dialog = tk.Toplevel(parent)
+    dialog.title(f"Plot settings — {PLOT_NAMES[kind]}")
+    dialog.transient(parent)
+    dialog.geometry(f"560x{min(600, dialog.winfo_screenheight() - 80)}")
+    dialog.minsize(460, 330)
+    dialog.grab_set()
+    body = ttk.Frame(dialog, padding=10)
+    body.pack(fill="both", expand=True)
+    if kind == "profile":
+        metric = "sample EQD2 SD" if data["method"] == "sse" else "EQD2 range"
+        ttk.Label(body, text=f"Horizontal levels use percentages above the minimum {metric}.",
+                  wraplength=480).pack(anchor="w", pady=(0, 8))
+    notebook = ttk.Notebook(body)
+    notebook.pack(fill="both", expand=True)
+    variables = {key: tk.BooleanVar(dialog, value=value) if isinstance(value, bool)
+                 else tk.StringVar(dialog, value=_plot_field_text(key, value))
+                 for key, value in initial.items()}
+    _plot_settings_tabs(notebook, variables, kind=kind)
+    error = tk.StringVar(dialog)
+    job = None
+
+    def values():
+        return _plot_output_style({key: var.get() for key, var in variables.items()}, defaults)
+
+    def draw_preview():
+        nonlocal job
+        job = None
+        try:
+            preview(values())
+            error.set("")
+        except ValueError as exc:
+            error.set(str(exc))
+
+    def schedule(*_args):
+        nonlocal job
+        if job is not None:
+            dialog.after_cancel(job)
+        job = dialog.after(110, draw_preview)
+
+    for var in variables.values():
+        var.trace_add("write", schedule)
+
+    def close():
+        if job is not None:
+            dialog.after_cancel(job)
         dialog.destroy()
 
-    actions = ttk.Frame(wrapper)
-    actions.pack(fill="x", pady=(12, 0))
-    ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right")
-    ttk.Button(actions, text="Apply to all plots", command=apply).pack(side="right", padx=8)
-    add_dialog_menu(dialog, (("Apply to all plots", apply), ("Cancel", dialog.destroy)))
+    def cancel():
+        preview(initial)
+        close()
 
-
-def _render_plot_output(kind, data, display, settings, filename):
-    ppi = settings["ppi"]
-    if kind == "profile":
-        export_image(dict(data, plot_settings=settings), filename, ppi=ppi)
-        return
-    options = dict(display)
-    for key in ("show_lq", "show_ci", "show_logistic", "show_logistic_ci", "show_labels", "show_summary"):
-        if key in settings:
-            options[key] = settings[key]
-    overlays = DISPERSION_OVERLAYS if kind == "dispersion" else CLINICAL_OVERLAYS
-    options.update({key: settings[key] for key in overlays if key in settings})
-    _export_analysis_plot(kind, data, filename, ppi, style=settings, **options)
-
-
-def plot_output_dialog(parent, kind, data, display, settings_path, printing=False):
-    import tempfile
-    import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
-
-    from PIL import Image, ImageTk
-
-    defaults = plot_output_defaults(kind, data, display)
-    saved = _plot_preferences(settings_path).get(kind, {})
-    try:
-        initial = _plot_output_style(dict(defaults, **saved), defaults)
-    except (ValueError, TypeError):
-        initial = defaults
-    dialog = tk.Toplevel(parent)
-    action = "Print plot" if printing else "Save plot"
-    dialog.title(f"{action} — {PLOT_NAMES[kind]}")
-    screen_width = dialog.winfo_screenwidth()
-    screen_height = dialog.winfo_screenheight()
-    dialog.geometry(f"{min(1180, screen_width - 48)}x{min(650, screen_height - 96)}")
-    dialog.minsize(min(795, screen_width - 48), min(375, screen_height - 96))
-    dialog.transient(parent)
-    dialog.grab_set()
-    wrapper = ttk.Frame(dialog, padding=12)
-    wrapper.pack(fill="both", expand=True)
-    panes = ttk.Panedwindow(wrapper, orient="horizontal")
-    panes.pack(fill="both", expand=True)
-    notebook = ttk.Notebook(panes, width=475)
-    panes.add(notebook, weight=0)
-    preview = ttk.LabelFrame(panes, text="Preview", padding=6)
-    panes.add(preview, weight=1)
-    canvas = tk.Canvas(preview, width=1, height=1, background="white", highlightthickness=0)
-    canvas.pack(fill="both", expand=True)
-    picture = canvas.create_image(0, 0)
-    status = canvas.create_text(0, 0, justify="center")
-    settings_vars = {
-        key: tk.BooleanVar(dialog, value=value) if isinstance(value, bool)
-        else tk.StringVar(dialog, value=_plot_field_text(key, value))
-        for key, value in initial.items()
-    }
-
-    _plot_settings_tabs(notebook, settings_vars, kind=kind, printing=printing)
-    preserved = {key: initial[key] for key in saved.keys() & initial.keys()}
-    apply_status = tk.StringVar(dialog)
-    preview_job = None
-    preview_photo = None
-
-    def current_settings():
-        return _plot_output_style({key: var.get() for key, var in settings_vars.items()}, defaults)
-
-    def refresh_preview():
-        nonlocal preview_job, preview_photo
-        preview_job = None
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        if min(width, height) <= 16:
-            return
-        for item in (picture, status):
-            canvas.coords(item, width / 2, height / 2)
+    def save(all_plots=False):
         try:
-            settings = current_settings()
-            size = (width - 16, height - 16)
-            # Fit the on-screen render to the pane. Exports use the selected resolution.
-            ppi = math.ceil(min(150, size[0] / settings["width_in"], size[1] / settings["height_in"]))
-            with tempfile.TemporaryDirectory(prefix="rd-preview-") as folder:
-                path = Path(folder) / "plot.png"
-                _render_plot_output(kind, data, display, dict(settings, ppi=ppi), path)
-                with Image.open(path) as image:
-                    image.thumbnail(size, Image.Resampling.LANCZOS)
-                    preview_photo = ImageTk.PhotoImage(image, master=dialog)
-        except Exception as exc:
-            preview_photo = None
-            canvas.itemconfigure(picture, image="")
-            canvas.itemconfigure(status, text=str(exc), width=width - 16)
-        else:
-            canvas.itemconfigure(status, text="")
-            canvas.itemconfigure(picture, image=preview_photo)
+            style = values()
+            preview(style)
+            if path is not None:
+                if all_plots:
+                    _standardize_plot_preferences(path, style)
+                saved = _plot_preferences(path).get(kind, {})
+                _save_plot_preferences(path, kind, {
+                    key: value for key, value in style.items()
+                    if value != defaults[key] or saved.get(key) == value
+                })
+            if all_plots:
+                refresh_all()
+            apply(style)
+        except (OSError, ValueError) as exc:
+            error.set(str(exc))
+            return
+        close()
 
-    def schedule_preview(*_args):
-        nonlocal preview_job
-        if preview_job is not None:
-            dialog.after_cancel(preview_job)
-        preview_job = dialog.after(75, refresh_preview)
-
-    def stop_preview(event):
-        if event.widget is dialog:
-            if preview_job is not None:
-                dialog.after_cancel(preview_job)
-            for var, trace in preview_traces:
-                var.trace_remove("write", trace)
-
-    def settings_changed(*_args):
-        apply_status.set("")
-        schedule_preview()
-
-    preview_traces = [(var, var.trace_add("write", settings_changed)) for var in settings_vars.values()]
-    canvas.bind("<Configure>", schedule_preview)
-    dialog.bind("<Destroy>", stop_preview)
-
-    def restore_defaults():
-        preserved.clear()
-        for key, var in settings_vars.items():
+    def reset():
+        for key, var in variables.items():
             var.set(_plot_field_text(key, defaults[key]))
 
-    def apply_to_all():
-        fields = {key: settings_vars[key].get() for key in _common_plot_settings()
-                  if key != "format" or not printing}
-        try:
-            preferences = _standardize_plot_preferences(settings_path, fields)[kind]
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Apply to all plots", str(exc), parent=dialog)
-            return
-        preserved.update({key: preferences[key] for key in fields})
-        apply_status.set("Settings applied to all plots.")
-
-    def finish(settings):
-        if settings_path is not None:
-            preferences = {
-                key: value for key, value in settings.items()
-                if value != defaults[key] or preserved.get(key) == value
-            }
-            try:
-                _save_plot_preferences(settings_path, kind, preferences)
-            except OSError as exc:
-                messagebox.showwarning("Plot settings", str(exc), parent=dialog)
-        dialog.destroy()
-
-    def submit():
-        try:
-            settings = current_settings()
-            if printing:
-                with tempfile.TemporaryDirectory(prefix="rd-plot-") as folder:
-                    path = Path(folder) / "plot.png"
-                    _render_plot_output(kind, data, display, settings, path)
-                    open_system_print_dialog(dialog, path, PLOT_NAMES[kind])
-                finish(settings)
-                return
-            fmt = settings["format"]
-            suffix = IMAGE_FORMATS[fmt]
-            path = filedialog.asksaveasfilename(
-                parent=dialog, title="Save plot", defaultextension=suffix,
-                initialfile=_plot_filename(kind, data, suffix, show_lq=settings.get("show_lq", True)),
-                filetypes=[(fmt, "*" + suffix)],
-            )
-            if not path:
-                return
-            path = Path(path)
-            if path.suffix.casefold() != suffix:
-                raise ValueError(f"Use a {suffix} filename for {fmt}.")
-            _render_plot_output(kind, data, display, settings, path)
-            finish(settings)
-        except Exception as exc:
-            messagebox.showerror(action, str(exc), parent=dialog)
-
-    foot = ttk.Frame(wrapper)
-    foot.pack(fill="x", pady=(12, 0))
-    ttk.Button(foot, text="Factory defaults", command=restore_defaults).pack(side="left")
-    if settings_path is not None:
-        ttk.Button(foot, text="Apply to all plots", command=apply_to_all).pack(side="left", padx=8)
-        ttk.Label(foot, textvariable=apply_status).pack(side="left")
-    ttk.Button(foot, text="Cancel", command=dialog.destroy).pack(side="right")
-    next_action = "Print plot…" if printing else "Save plot…"
-    ttk.Button(foot, text=next_action, command=submit).pack(side="right", padx=8)
-    add_dialog_menu(dialog, ((next_action, submit), ("Factory defaults", restore_defaults),
-                             ("Cancel", dialog.destroy)))
+    ttk.Label(body, textvariable=error, wraplength=490).pack(fill="x", pady=(5, 0))
+    actions = ttk.Frame(body)
+    actions.pack(fill="x", pady=(6, 0))
+    ttk.Button(actions, text="Factory defaults", command=reset).pack(side="left")
+    if path is not None:
+        ttk.Button(actions, text="Apply to all plots", command=lambda: save(True)).pack(side="left", padx=5)
+    ttk.Button(actions, text="Done", command=save).pack(side="right")
+    ttk.Button(actions, text="Cancel", command=cancel).pack(side="right", padx=5)
+    dialog.protocol("WM_DELETE_WINDOW", cancel)
+    dialog.bind("<Escape>", lambda _event: cancel())
 
 
 def add_dialog_menu(dialog, commands):
@@ -5123,20 +5098,78 @@ PLOT_VIEW_OPTIONS = ("Show LQ EQD2", "Dispersion point labels", "95% confidence 
                      "Show clinical statistics")
 
 
-def add_plot_view_options(menu):
-    menu.add_separator()
-    for label in PLOT_VIEW_OPTIONS:
-        menu.add_checkbutton(label=label, state="disabled")
+def _restore_tab_order(notebook, order):
+    positions = {label: index for index, label in enumerate(order)}
+    pages = sorted(notebook.tabs(), key=lambda tab: positions.get(notebook.tab(tab, "text"), len(order)))
+    for index, page in enumerate(pages):
+        if notebook.index(page) != index:
+            notebook.insert(index, page)
 
 
-def sync_plot_view_options(menu, alternatives, active):
-    for label in PLOT_VIEW_OPTIONS:
-        if alternatives is None:
-            menu.entryconfigure(label, state="disabled", command="", variable="")
-            continue
-        kind, variable, widget, command = alternatives[label]
-        menu.entryconfigure(label, variable=variable, command=command,
-                            state="normal" if kind == active and not widget.instate(["disabled"]) else "disabled")
+def _enable_tab_reordering(notebook, key, orders, save):
+    import tkinter as tk
+
+    dragged = None
+    moved = False
+    menu = tk.Menu(notebook, tearoff=False)
+
+    def remember():
+        orders[key] = [notebook.tab(tab, "text") for tab in notebook.tabs()]
+        save()
+
+    def tab_at(event):
+        try:
+            return notebook.index(f"@{event.x},{event.y}")
+        except tk.TclError:
+            return None
+
+    def start(event):
+        nonlocal dragged, moved
+        index = tab_at(event)
+        dragged = notebook.tabs()[index] if index is not None else None
+        moved = False
+
+    def move(event):
+        nonlocal moved
+        target = tab_at(event)
+        if dragged in notebook.tabs() and target is not None and notebook.index(dragged) != target:
+            notebook.insert(target, dragged)
+            moved = True
+
+    def finish(_event):
+        nonlocal dragged
+        if moved:
+            remember()
+        dragged = None
+
+    def move_tab(page, target):
+        notebook.insert(target, page)
+        remember()
+
+    def context(event):
+        index = tab_at(event)
+        if index is None:
+            return
+        page = notebook.tabs()[index]
+        count = notebook.index("end")
+        menu.delete(0, "end")
+        for label, target in (("Move tab left", index-1), ("Move tab right", index+1)):
+            menu.add_command(label=label, state="normal" if 0 <= target < count else "disabled",
+                             command=lambda target=target: move_tab(page, target))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    notebook.bind("<ButtonPress-1>", start, add="+")
+    notebook.bind("<B1-Motion>", move, add="+")
+    notebook.bind("<ButtonRelease-1>", finish, add="+")
+    notebook.bind("<Button-3>", context, add="+")
+    if notebook.tk.call("tk", "windowingsystem") == "aqua":
+        notebook.bind("<Button-2>", context, add="+")
+        notebook.bind("<Control-Button-1>", context, add="+")
+    _restore_tab_order(notebook, orders.get(key, ()))
 
 
 def _simulation_bounds_editor(parent, selection, overrides, changed):
@@ -5203,7 +5236,7 @@ def _simulation_bounds_editor(parent, selection, overrides, changed):
     return panel, refresh
 
 
-def _simulation_panel(page, selection, search, analysis, overrides, changed):
+def _simulation_panel(page, selection, search, analysis, overrides, changed, on_result=None):
     """Keep the Monte Carlo workspace independent of the lifetime of result tabs."""
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
@@ -5294,7 +5327,7 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
             settings.grid_remove()
             source_label.grid()
             hint = (f"Sample SD = {detail['models']['RD']['SD']:.8g} Gy" if detail
-                    else "The test fits the selected prescriptions automatically.")
+                    else "Run optimization to obtain the reference sample SD.")
             source.set(f"Selected prescriptions   N = {len(rows)}   α/β = {alpha} Gy   {hint}")
         result = active_result()
         export_button.configure(state="normal" if result else "disabled")
@@ -5331,6 +5364,8 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
 
     def calculate():
         nonlocal manual_result
+        if analysis() is None:
+            return
         try:
             opts = options()
             _, rows, alpha = selection()
@@ -5344,16 +5379,8 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
                     lambda report: run_monte_carlo(*args, coordinate=coordinate, solver=solver,
                                                    progress=report, **opts))
             else:
-                def compare(report):
-                    fitted = detail
-                    if fitted is None:
-                        fitted = {"source_result": analyze(
-                            alpha, start, stop, step, rows, method=method,
-                            coordinate=coordinate, solver=solver,
-                            progress=_progress_span(report, 0, .05))}
-                    return run_prescription_simulation(fitted, progress=_progress_span(report, .05, 1), **opts)
-
-                result = run_with_progress(page, MONTE_CARLO_TEST, compare)
+                result = run_with_progress(page, MONTE_CARLO_TEST,
+                    lambda report: run_prescription_simulation(detail, progress=report, **opts))
                 previous = active_result()
                 prior = (detail or saved).get("other_simulations", [])
                 if previous and (previous["total_sets"], previous["seed"]) != (result["total_sets"], result["seed"]):
@@ -5364,6 +5391,8 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
                 if detail is not None:
                     detail.update(saved)
             refresh()
+            if on_result is not None:
+                on_result()
         except CalculationCancelled:
             return
         except Exception as exc:
@@ -5381,6 +5410,8 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
                     messagebox.showerror("Export Monte Carlo results", str(exc), parent=page)
 
     def invalidate():
+        nonlocal manual_result
+        manual_result = None
         saved.clear()
         refresh()
 
@@ -5406,7 +5437,8 @@ def _simulation_panel(page, selection, search, analysis, overrides, changed):
 
 def open_analysis_window(
     parent, result, *, container=None, tabs=None, simulation_container=None, settings_path=None,
-    simulation_bound_overrides=None, simulation_bounds_changed=None,
+    simulation_bound_overrides=None, simulation_bounds_changed=None, reorder=None,
+    on_simulation_result=None, on_plot_change=None,
 ):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
@@ -5433,25 +5465,21 @@ def open_analysis_window(
         window.minsize(980, 740)
     outer = ttk.Frame(container if embedded else window, padding=8)
     outer.pack(fill="both", expand=True)
-    header = ttk.Frame(outer)
-    header.pack(fill="x")
-    ttk.Label(header, text="Optimized set").pack(side="left", padx=(0, 8))
-    selector = ttk.Combobox(
-        header,
-        state="readonly",
-        width=68,
-        values=[ds.get("name") or "Prescription set" for ds in datasets],
-    )
-    selector.pack(side="left", fill="x", expand=True)
-    selector.current(0)
-    meta = tk.StringVar()
-    meta_label = ttk.Label(outer, textvariable=meta, wraplength=1150)
-    meta_label.pack(anchor="w", pady=(6, 4))
-    outer.bind("<Configure>", lambda event: meta_label.configure(
-        wraplength=max(300, event.width - 20)
-    ))
-    toolbar = ttk.Frame(outer)
-    toolbar.pack(fill="x", pady=(0, 6))
+    selected_index = tk.IntVar(window)
+    if len(datasets) > 1:
+        header = ttk.Frame(outer)
+        header.pack(fill="x")
+        ttk.Label(header, text="Prescription set").pack(side="left", padx=(0, 8))
+        selector = ttk.Combobox(header, state="readonly",
+                                values=[ds.get("name") or "Prescription set" for ds in datasets])
+        selector.pack(side="left", fill="x", expand=True)
+        selector.current(0)
+
+        def change_set(_event):
+            selected_index.set(selector.current())
+            select_set()
+
+        selector.bind("<<ComboboxSelected>>", change_set)
     if tabs is None:
         tabs = ttk.Notebook(outer)
         tabs.pack(fill="both", expand=True)
@@ -5468,66 +5496,28 @@ def open_analysis_window(
     dispersion_tabs.add(dispersion_plot, text="Plot")
     dispersion_tabs.add(prescription_page, text="Prescription values")
     dispersion_tabs.add(summary_page, text="Summary & trends")
-    options_bar = ttk.Frame(dispersion_plot, padding=5)
-    options_bar.pack(fill="x")
-    show_lq = tk.BooleanVar(value=True)
-    show_labels = tk.BooleanVar(value=True)
-    show_ci = tk.BooleanVar(value=True)
-    reference_var = tk.StringVar()
     def current():
-        index = selector.current()
-        return cache[index]
-
-    def options():
-        value = reference_var.get().strip()
-        reference = float(value) if value else None
-        if reference is not None and (not math.isfinite(reference) or reference <= 0):
-            raise ValueError("Reference EQD2 must be positive, or left blank.")
-        return {
-            "show_lq": show_lq.get(),
-            "show_labels": show_labels.get(),
-            "show_ci": show_ci.get(),
-            "reference": reference,
-        }
+        return cache[selected_index.get()]
 
     fig = Figure(figsize=DEFAULT_PLOT_SIZE, dpi=100)
     canvas = FigureCanvasTkAgg(fig, master=dispersion_plot)
     canvas.get_tk_widget().pack(fill="both", expand=True)
 
-    def redraw():
-        try:
-            draw_dispersion_plot(fig, current(), **options())
-            canvas.draw_idle()
-        except Exception as exc:
-            messagebox.showerror("Plot settings", str(exc), parent=window)
+    def redraw(style=None):
+        style = style if style is not None else current_style("dispersion")
+        draw_dispersion_plot(fig, current(), style=style, **_analysis_plot_options("dispersion", style))
+        canvas.draw_idle()
 
-    canvas.get_tk_widget().bind("<Configure>", lambda event: redraw(), add="+")
-    display_options = {}
-    for label, var in [
-        ("Show LQ EQD2", show_lq),
-        ("Point labels", show_labels),
-        ("95% confidence intervals", show_ci),
-    ]:
-        control = ttk.Checkbutton(options_bar, text=label, variable=var, command=redraw)
-        control.pack(side="left", padx=5)
-        name = "Dispersion point labels" if var is show_labels else label
-        display_options[name] = ("dispersion", var, control, redraw)
-    ttk.Label(options_bar, text="Reference EQD2 (Gy)").pack(side="left", padx=(15, 3))
-    reference_entry = ttk.Entry(options_bar, textvariable=reference_var, width=9)
-    _validate_numeric_entry(reference_entry)
-    reference_entry.pack(side="left")
-    ttk.Button(options_bar, text="Apply", command=redraw).pack(side="left", padx=5)
+    canvas.get_tk_widget().bind("<Configure>", lambda _event: redraw(), add="+")
 
     clinical_tabs = ttk.Notebook(clinical_page)
     clinical_tabs.pack(fill="both", expand=True)
     clinical_information = ttk.Frame(clinical_tabs, padding=6)
     clinical_observations = ttk.Frame(clinical_tabs, padding=6)
     clinical_plot = ttk.Frame(clinical_tabs, padding=6)
+    clinical_tabs.add(clinical_plot, text="Plot")
     clinical_tabs.add(clinical_information, text="Analysis")
     clinical_tabs.add(clinical_observations, text="Observations")
-    clinical_tabs.add(clinical_plot, text="Plot")
-    clinical_controls = ttk.Frame(clinical_plot)
-    clinical_controls.pack(fill="x", pady=(0, 6))
     clinical_text = tk.Text(clinical_information, height=9, wrap="word", borderwidth=0,
                             background="#eef2f6", foreground="#172b4d", state="disabled")
     clinical_scroll = ttk.Scrollbar(clinical_information, command=clinical_text.yview)
@@ -5538,46 +5528,44 @@ def open_analysis_window(
     clinical_figure = Figure(figsize=DEFAULT_PLOT_SIZE, dpi=100)
     clinical_canvas = FigureCanvasTkAgg(clinical_figure, master=clinical_plot)
     clinical_canvas.get_tk_widget().pack(fill="both", expand=True)
-    show_logistic = tk.BooleanVar(value=True)
-    show_logistic_ci = tk.BooleanVar(value=False)
-    clinical_labels = tk.BooleanVar(value=True)
-    clinical_stats = tk.BooleanVar(value=False)
-
-    def clinical_options():
-        return {
-            "show_logistic": show_logistic.get(),
-            "show_logistic_ci": show_logistic_ci.get(),
-            "show_labels": clinical_labels.get(),
-            "show_summary": clinical_stats.get(),
-            "show_clinical_trend": False,
-        }
-
-    def redraw_clinical():
-        draw_clinical_plot(clinical_figure, current()["clinical"], **clinical_options())
+    def redraw_clinical(style=None):
+        style = style if style is not None else current_style("clinical")
+        draw_clinical_plot(clinical_figure, current()["clinical"], style=style,
+                           **_analysis_plot_options("clinical", style))
         clinical_canvas.draw_idle()
 
-    clinical_canvas.get_tk_widget().bind("<Configure>", lambda event: redraw_clinical(), add="+")
+    clinical_canvas.get_tk_widget().bind("<Configure>", lambda _event: redraw_clinical(), add="+")
 
-    logistic_control = ttk.Checkbutton(clinical_controls, text="Logistic regression fit",
-                                       variable=show_logistic, command=redraw_clinical)
-    logistic_control.pack(side="left", padx=(0, 8))
-    display_options["Logistic regression fit"] = ("clinical", show_logistic, logistic_control, redraw_clinical)
-    ci_control = ttk.Checkbutton(clinical_controls, text="Logistic regression 95% CI",
-                                 variable=show_logistic_ci, command=redraw_clinical)
-    ci_control.pack(side="left", padx=(0, 8))
-    display_options["Logistic regression 95% CI"] = (
-        "clinical", show_logistic_ci, ci_control, redraw_clinical,
-    )
-    labels_control = ttk.Checkbutton(clinical_controls, text="Point labels",
-                                     variable=clinical_labels, command=redraw_clinical)
-    labels_control.pack(side="left", padx=(0, 8))
-    display_options["Clinical point labels"] = (
-        "clinical", clinical_labels, labels_control, redraw_clinical,
-    )
-    stats_control = ttk.Checkbutton(clinical_controls, text="Show statistics",
-                                     variable=clinical_stats, command=redraw_clinical)
-    stats_control.pack(side="left", padx=(0, 8))
-    display_options["Show clinical statistics"] = ("clinical", clinical_stats, stats_control, redraw_clinical)
+    local_styles = {}
+    drawings = {"dispersion": redraw, "clinical": redraw_clinical}
+
+    def plot_data(kind):
+        return current() if kind == "dispersion" else current()["clinical"]
+
+    def current_style(kind):
+        return local_styles.get(kind) or _workspace_plot_style(kind, plot_data(kind), settings_path)
+
+    def refresh_plots():
+        redraw()
+        redraw_clinical()
+
+    def configure_plot(kind):
+        data = plot_data(kind)
+        if data is None:
+            return
+
+        def apply(style):
+            if settings_path is None:
+                local_styles[kind] = style
+            refresh_plots()
+            if on_plot_change is not None:
+                on_plot_change()
+
+        plot_settings_dialog(window, kind, data, settings_path, current_style(kind),
+                             drawings[kind], apply, refresh_plots)
+
+    bind_plot_settings(canvas.get_tk_widget(), lambda: configure_plot("dispersion"))
+    bind_plot_settings(clinical_canvas.get_tk_widget(), lambda: configure_plot("clinical"))
 
     def table(parent, fields, headings=None, name_width=260):
         from tkinter.font import nametofont
@@ -5783,10 +5771,11 @@ def open_analysis_window(
         tabs.add(simulation_page, text=P_VALUE_TAB)
 
         def selection():
-            dataset = datasets[selector.current()]
+            index = selected_index.get()
+            dataset = datasets[index]
             key = dataset.get("id")
             fit = dataset["result"]
-            return str(selector.current() if key is None else key), fit["schedules"], fit["ab"]
+            return str(index if key is None else key), fit["schedules"], fit["ab"]
 
         def search():
             fit = current()["source_result"]
@@ -5794,7 +5783,14 @@ def open_analysis_window(
 
         _simulation_panel(simulation_page, selection, search, current,
                           {} if simulation_bound_overrides is None else simulation_bound_overrides,
-                          simulation_bounds_changed or tk.IntVar(simulation_page))
+                          simulation_bounds_changed or tk.IntVar(simulation_page), on_simulation_result)
+
+    if reorder is not None:
+        for notebook, key in ((dispersion_tabs, "dispersion"), (clinical_tabs, "clinical"),
+                              (robust_tabs, "robustness")):
+            reorder(notebook, key)
+        if not embedded:
+            reorder(tabs, "detailed_analysis")
 
     def refresh_robustness():
         detail = current()
@@ -6007,19 +6003,10 @@ def open_analysis_window(
         add_dialog_menu(dialog, (("Choose folder and export…", save_tables),
                                  ("Export complete report…", choose_report), ("Cancel", dialog.destroy)))
 
-    ttk.Button(toolbar, text="Export results…", command=export_tables_dialog).pack(side="left")
-
     def select_set(_event=None):
+        local_styles.clear()
         a = current()
         rd = a["models"]["RD"]
-        meta.set(
-            f"α/β = {a['alpha_beta']:g} Gy · Dq = {a['D_q']:.6f} Gy · N = {rd['N']} · "
-            + f"r = {a['r']:.4f} · s = {_analysis_value(a['s'], 4)} Gy⁻¹ · "
-            + f"Mean EQD2 ± SD = {rd['mean']:.2f} ± {rd['SD']:.2f} Gy · RSD = {rd['RSD']:.2f}% · "
-            + (f"η = {rd['eta']:.3f}%" if rd['eta'] is not None else "η = N/A")
-            + (" · Optimum at search boundary" if a["boundary"] else "")
-        )
-        reference_var.set("" if a["reference"] is None else f"{a['reference']:.12g}")
         ab_values.set(
             ", ".join(
                 f"{v:g}"
@@ -6049,10 +6036,6 @@ def open_analysis_window(
         clinical_text.delete("1.0", "end")
         clinical_text.insert("1.0", information)
         clinical_text.configure(state="disabled")
-        logistic = clinical["logistic"] if clinical else None
-        logistic_control.configure(state="normal" if logistic else "disabled")
-        has_interval = logistic is not None and logistic.get("coefficient_covariance") is not None
-        ci_control.configure(state="normal" if has_interval else "disabled")
         refresh_robustness()
         if simulation_container is None:
             simulation_page.invalidate_simulation()
@@ -6075,46 +6058,33 @@ def open_analysis_window(
         kind = selected_plot()
         if kind is None:
             return
-        try:
-            data, display = ((current()["clinical"], clinical_options()) if kind == "clinical"
-                             else (current(), options()))
-        except ValueError as exc:
-            messagebox.showerror("Plot settings", str(exc), parent=window)
-            return
-        plot_output_dialog(window, kind, data, display, settings_path, printing)
+        _output_workspace_plot(window, kind, plot_data(kind), current_style(kind), printing)
 
-    def save_selected_plot():
-        output_plot()
-
-    def print_selected_plot():
-        output_plot(printing=True)
+    def configure_current_plot():
+        kind = selected_plot()
+        if kind is not None:
+            configure_plot(kind)
 
     def update_plot_actions(_event=None):
         if embedded:
             tabs.event_generate("<<NotebookTabChanged>>", when="tail")
         else:
             state = "normal" if selected_plot() is not None else "disabled"
-            analysis_file.entryconfigure("Save plot…", state=state)
-            analysis_file.entryconfigure("Print plot…", state=state)
-            analysis_commands.entryconfigure("Apply reference EQD2",
-                                             state="normal" if selected_plot() == "dispersion" else "disabled")
-            analysis_commands.entryconfigure("Run robustness analysis",
-                                             state="normal" if tabs.select() == str(robust_page) else "disabled")
-            sync_plot_view_options(view_menu, display_options, selected_plot())
+            for label in ("Save plot", "Print plot", "Plot settings"):
+                plots_menu.entryconfigure(label, state=state)
+            analysis_commands.entryconfigure(
+                "Run robustness analysis", state="normal" if tabs.select() == str(robust_page) else "disabled"
+            )
 
     dispersion_tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
     clinical_tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
-    selector.bind("<<ComboboxSelected>>", select_set)
     if embedded:
-        toolbar.pack_forget()
         outer.export_tables = export_tables_dialog
         outer.export_report = export_report_dialog
         outer.output_plot = output_plot
-        outer.selected_plot = selected_plot
-        outer.display_options = display_options
-        outer.apply_reference = redraw
+        outer.configure_plot = configure_current_plot
+        outer.refresh_plots = refresh_plots
         outer.run_robustness = calculate_robustness
-        outer.is_dispersion = lambda: selected_plot() == "dispersion"
         outer.is_robustness = lambda: tabs.select() == str(robust_page)
         outer.can_save_plot = lambda: selected_plot() is not None
     else:
@@ -6122,26 +6092,26 @@ def open_analysis_window(
         window.configure(menu=analysis_menubar)
         analysis_file = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="File", menu=analysis_file)
-        add_plot_edit_menu(window, analysis_menubar, settings_path)
-        analysis_file.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_selected_plot)
-        analysis_file.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_selected_plot)
+        plots_menu = tk.Menu(analysis_menubar, tearoff=False)
+        analysis_menubar.add_cascade(label="Plots", menu=plots_menu)
+        plots_menu.add_command(label="Save plot", accelerator="Ctrl+S", command=output_plot)
+        plots_menu.add_command(label="Print plot", accelerator="Ctrl+P", command=lambda: output_plot(True))
+        plots_menu.add_command(label="Plot settings", command=configure_current_plot)
         analysis_file.add_command(label="Export results…", command=export_tables_dialog)
         analysis_file.add_command(label="Export complete report…", command=export_report_dialog)
         analysis_file.add_separator()
         analysis_file.add_command(label="Close", command=window.destroy)
         analysis_commands = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="Analysis", menu=analysis_commands)
-        analysis_commands.add_command(label="Apply reference EQD2", command=redraw)
         analysis_commands.add_command(label="Run robustness analysis", command=calculate_robustness)
         view_menu = tk.Menu(analysis_menubar, tearoff=False)
         analysis_menubar.add_cascade(label="View", menu=view_menu)
         for page in tabs.tabs():
             view_menu.add_command(label=tabs.tab(page, "text"), command=lambda page=page: tabs.select(page))
-        add_plot_view_options(view_menu)
         add_manual_menu(window, analysis_menubar)
         tabs.bind("<<NotebookTabChanged>>", update_plot_actions, add="+")
-        window.bind("<Control-s>", lambda event: save_selected_plot())
-        window.bind("<Control-p>", lambda event: print_selected_plot())
+        window.bind("<Control-s>", lambda _event: output_plot())
+        window.bind("<Control-p>", lambda _event: output_plot(True))
         window.bind("<Escape>", lambda event: window.destroy())
     select_set()
     update_plot_actions()
@@ -6167,23 +6137,100 @@ def launch_gui(db_path=None):
     root.minsize(1100, 780)
     panel = ttk.Frame(root, padding=14)
     panel.pack(fill="both", expand=True)
-    heading = ttk.Frame(panel)
-    heading.pack(fill="x", pady=(0, 14))
-    title = ttk.Frame(heading)
-    title.pack(side="left")
-    ttk.Label(title, text="Dq calibration", style="Title.TLabel").pack(anchor="w")
-    ttk.Label(title, text="Resilience–Depletion", style="Subtitle.TLabel").pack(anchor="w")
-    workspace = ttk.Panedwindow(panel, orient="horizontal")
+    workspace = ttk.Frame(panel)
     workspace.pack(fill="both", expand=True)
-    sidebar = ttk.Panedwindow(workspace, orient="vertical", width=280)
-    content = ttk.LabelFrame(workspace, text="Workspace", padding=8)
-    workspace_tabs = ttk.Notebook(content)
-    workspace_tabs.pack(fill="both", expand=True)
-    workspace.add(sidebar, weight=0)
-    workspace.add(content, weight=1)
-    settings = ttk.LabelFrame(sidebar, text="Optimization settings", padding=12)
+    workspace.columnconfigure(1, weight=1)
+    workspace.rowconfigure(1, weight=1)
+
+    workspace_tabs = ttk.Notebook(workspace)
+    workspace_tabs.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(6, 6))
+
+    left_header = ttk.Frame(workspace)
+    left_header.grid(row=0, column=0, sticky="ew")
+    left_header.columnconfigure(0, weight=1)
+    sidebar = ttk.Panedwindow(workspace, orient="vertical", width=300)
+    sidebar.grid(row=1, column=0, sticky="nsew")
+
+    # The lower pane scrolls its settings independently of the Optimize button.
+    optimization_pane = ttk.Frame(sidebar)
+    settings = ttk.LabelFrame(optimization_pane, text="Optimization", padding=8)
     settings_panel, controls, settings_canvas = _vertical_scroll_panel(settings)
     settings_panel.pack(fill="both", expand=True)
+    settings.pack(fill="both", expand=True)
+
+    right_header = ttk.Frame(workspace)
+    right_header.grid(row=0, column=2, sticky="ew")
+    right_header.columnconfigure(0, weight=1)
+    summary = ttk.Frame(workspace, padding=(12, 8))
+    summary.grid(row=1, column=2, sticky="nsew")
+    summary.columnconfigure(1, weight=1)
+    left_title = ttk.Label(left_header, text="Setup", style="Subtitle.TLabel", padding=(4, 4))
+    right_title = ttk.Label(right_header, text="Calibration summary", style="Subtitle.TLabel",
+                            padding=(4, 4))
+    left_title.grid(row=0, column=0, sticky="w")
+    right_title.grid(row=0, column=0, sticky="w")
+
+    sidebar_sash = None
+
+    def constrain_sidebar():
+        if not sidebar.winfo_ismapped() or sidebar.winfo_height() < 180:
+            return
+        position = sidebar.sashpos(0)
+        constrained = max(72, min(position, sidebar.winfo_height() - 88))
+        if position != constrained:
+            sidebar.sashpos(0, constrained)
+
+    def toggle_setup():
+        nonlocal sidebar_sash
+        if sidebar.winfo_manager():
+            sidebar_sash = sidebar.sashpos(0)
+            sidebar.grid_remove()
+            left_title.grid_remove()
+            setup_toggle.configure(text="»")
+        else:
+            left_title.grid()
+            sidebar.grid()
+            setup_toggle.configure(text="«")
+
+            def restore_sash():
+                if sidebar_sash is not None:
+                    sidebar.sashpos(0, sidebar_sash)
+                constrain_sidebar()
+
+            root.after_idle(restore_sash)
+
+    def toggle_summary():
+        if summary.winfo_manager():
+            summary.grid_remove()
+            right_title.grid_remove()
+            summary_toggle.configure(text="«")
+        else:
+            right_title.grid()
+            summary.grid()
+            summary_toggle.configure(text="»")
+
+    setup_toggle = ttk.Button(left_header, text="«", width=3, command=toggle_setup)
+    setup_toggle.grid(row=0, column=1, sticky="e")
+    summary_toggle = ttk.Button(right_header, text="»", width=3, command=toggle_summary)
+    summary_toggle.grid(row=0, column=1, sticky="e")
+
+    summary_name = tk.StringVar(value="Awaiting optimization")
+    summary_state = tk.StringVar()
+    ttk.Label(summary, textvariable=summary_name, wraplength=205).grid(
+        row=0, column=0, columnspan=2, sticky="w", pady=(2, 0))
+    ttk.Label(summary, textvariable=summary_state, wraplength=205, style="Subtitle.TLabel").grid(
+        row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+    summary_values = {}
+    for row, (key, label) in enumerate((
+        ("ab", "α/β (Gy)"), ("dq", "Found Dq (Gy)"),
+        ("r", "Found r"), ("s", "Found s (Gy⁻¹)"), ("mean", "Mean EQD2 (Gy)"),
+        ("sd", "SD (Gy)"), ("rsd", "RSD (%)"), ("range", "EQD2 min–max (Gy)"),
+        ("eta", "η (%)"), ("p", "p"),
+    ), 2):
+        ttk.Label(summary, text=label).grid(row=row, column=0, sticky="w", pady=4)
+        value = summary_values[key] = tk.StringVar()
+        ttk.Label(summary, textvariable=value, font=("TkDefaultFont", 10, "bold")).grid(
+            row=row, column=1, sticky="e", padx=(15, 0), pady=4)
 
     var_start = tk.StringVar(value=f"{DEFAULT_Q_START:g}")
     var_end = tk.StringVar(value=f"{DEFAULT_Q_END:g}")
@@ -6195,6 +6242,23 @@ def launch_gui(db_path=None):
     }
     var_method = tk.StringVar(value=method_labels["sse"])
     plot_settings_path = store.path.with_name("plot_settings.json")
+    tab_settings_path = store.path.with_name("workspace_tabs.json")
+    try:
+        saved_orders = json.loads(tab_settings_path.read_text(encoding="utf-8"))
+        tab_orders = {key: order for key, order in saved_orders.items()
+                      if isinstance(order, list) and all(isinstance(label, str) for label in order)}
+    except (OSError, ValueError, AttributeError):
+        tab_orders = {}
+
+    def save_tab_orders():
+        try:
+            _write_plot_preferences(tab_settings_path, tab_orders)
+        except OSError:
+            pass  # Reordering remains available for the current session.
+
+    def reorder(notebook, key):
+        _enable_tab_reordering(notebook, key, tab_orders, save_tab_orders)
+
     axis_name = tk.StringVar(value=COORDINATES["dq"])
     solver_name = tk.StringVar(value=SOLVERS["grid"])
     active_axis = "dq"
@@ -6262,7 +6326,7 @@ def launch_gui(db_path=None):
 
     setbox = ttk.LabelFrame(sidebar, text="Prescription sets", padding=10)
     sidebar.add(setbox, weight=1)
-    sidebar.add(settings, weight=1)
+    sidebar.add(optimization_pane, weight=1)
     focused = tk.StringVar()
     management_actions = ttk.Frame(setbox)
     management_actions.pack(fill="x", pady=(0, 8))
@@ -6317,8 +6381,6 @@ def launch_gui(db_path=None):
     syncing_tabs = False
     result_holder = {"result": None, "analysis_window": None}
 
-    bar = ttk.Frame(heading)
-    bar.pack(side="right", anchor="center")
     status = tk.StringVar(value="Ready · Select prescriptions and run optimization.")
     status_bar = ttk.Label(root, textvariable=status, style="Subtitle.TLabel", padding=(14, 8),
                            wraplength=1380)
@@ -6326,78 +6388,12 @@ def launch_gui(db_path=None):
     root.bind("<Configure>", lambda event: status_bar.configure(
         wraplength=max(500, event.width - 30)
     ) if event.widget is root else None)
-    results_area = ttk.Frame(workspace_tabs, padding=8)
-    workspace_tabs.add(results_area, text="Results")
+    results_area = ttk.Frame(workspace_tabs, padding=3)
+    workspace_tabs.add(results_area, text="Results", state="disabled")
     simulation_area = ttk.Frame(workspace_tabs, padding=12)
-    workspace_tabs.add(simulation_area, text=P_VALUE_TAB)
-    result_toolbar = ttk.Frame(results_area)
-    result_toolbar.pack(fill="x", pady=(0, 6))
-    ttk.Label(result_toolbar, text="Results", font=("TkDefaultFont", 11, "bold")).pack(side="left")
-    results_box = ttk.LabelFrame(results_area, text="Calibration summary", padding=(6, 3))
-    results_box.pack(fill="x", pady=(0, 6))
-    # Retain access to all result columns on narrower displays.
-    results_grid = ttk.Frame(results_box)
-    results_grid.pack(fill="x", expand=True)
-    columns = (
-        "prescriptions_set",
-        "N",
-        "ab",
-        "dq",
-        "criterion",
-        "mean",
-        "sample_sd",
-        "rsd",
-        "eta",
-        "range",
-        "bounds",
-        "location",
-        "span",
-        "grad_left",
-        "grad_right",
-        "r",
-        "s",
-        "eq_min",
-        "eq_max",
-    )
-    from tkinter.font import nametofont
-
-    results_table = ttk.Treeview(results_grid, columns=columns, show="headings", height=2)
-    for key, label, width in [
-        ("prescriptions_set", "Prescription set", 250),
-        ("N", "N", 48),
-        ("ab", "α/β (Gy)", 86),
-        ("dq", "Dq (Gy)", 100),
-        ("criterion", "Minimum objective value", 155),
-        ("mean", "Mean EQD2 (Gy)", 125),
-        ("sample_sd", "Sample SD (Gy)", 120),
-        ("rsd", "RSD (%)", 85),
-        ("eta", "η (%)", 85),
-        ("range", "EQD2 span (Gy)", 120),
-        ("bounds", "Dq profile bounds (Gy)", 175),
-        ("location", "Minimum location", 125),
-        ("span", "Dq span (Gy)", 105),
-        ("grad_left", "Left gradient (Gy/Gy)", 150),
-        ("grad_right", "Right gradient (Gy/Gy)", 150),
-        ("r", "r", 82),
-        ("s", "s (Gy⁻¹)", 92),
-        ("eq_min", "Minimum EQD2 (Gy)", 145),
-        ("eq_max", "Maximum EQD2 (Gy)", 145),
-    ]:
-        results_table.heading(key, text=label)
-        results_table.column(
-            key, width=max(width, nametofont("TkHeadingFont").measure(label) + 22),
-            stretch=False, anchor="w" if key == "prescriptions_set" else "center"
-        )
-    results_scroll = ttk.Scrollbar(results_grid, orient="vertical", command=results_table.yview)
-    results_hscroll = ttk.Scrollbar(results_grid, orient="horizontal", command=results_table.xview)
-    results_table.configure(yscrollcommand=results_scroll.set, xscrollcommand=results_hscroll.set)
-    results_table.grid(row=0, column=0, sticky="nsew")
-    results_scroll.grid(row=0, column=1, sticky="ns")
-    results_hscroll.grid(row=1, column=0, sticky="ew")
-    results_grid.columnconfigure(0, weight=1)
-    _bind_vertical_scroll(results_grid, results_table)
+    workspace_tabs.add(simulation_area, text=P_VALUE_TAB, state="disabled")
+    reorder(workspace_tabs, "workspace")
     analysis_controls = ttk.Frame(results_area)
-    analysis_controls.pack(fill="x")
     result_tabs = ttk.Notebook(results_area)
     result_tabs.pack(fill="both", expand=True)
     plotbox = ttk.Frame(result_tabs)
@@ -6407,13 +6403,31 @@ def launch_gui(db_path=None):
     canvas = FigureCanvasTkAgg(fig, master=plotbox)
     canvas.get_tk_widget().pack(fill="both", expand=True)
 
-    def resize_profile(_event):
+    def redraw_profile(style=None):
         result = result_holder["result"]
         if result is not None:
-            draw_range_plot(ax, result)
+            style = style if style is not None else _workspace_plot_style("profile", result, plot_settings_path)
+            ax.set_axis_on()
+            draw_range_plot(ax, dict(result, plot_settings=style))
             canvas.draw_idle()
 
-    canvas.get_tk_widget().bind("<Configure>", resize_profile, add="+")
+    def refresh_workspace_plots():
+        redraw_profile()
+        view = result_holder.get("embedded_analysis")
+        if view is not None:
+            view.refresh_plots()
+
+    def configure_profile():
+        result = result_holder["result"]
+        if result is not None:
+            style = _workspace_plot_style("profile", result, plot_settings_path)
+            plot_settings_dialog(root, "profile", result, plot_settings_path, style,
+                                 redraw_profile, redraw_profile, refresh_workspace_plots)
+
+    widget = canvas.get_tk_widget()
+    widget.bind("<Configure>", lambda _event: redraw_profile(), add="+")
+    bind_plot_settings(widget, configure_profile)
+    reorder(result_tabs, "results")
 
     def clear_analysis_tabs():
         for widget in result_tabs.winfo_children():
@@ -6442,36 +6456,63 @@ def launch_gui(db_path=None):
         run_state = "normal" if can_run() else "disabled"
         analysis_state = "normal" if result_holder["result"] is not None else "disabled"
         run_button.configure(state=run_state)
-        analysis_button.configure(state=analysis_state)
         analysis_menu.entryconfigure("Run optimization", state=run_state)
         analysis_menu.entryconfigure("Analysis…", state=analysis_state)
         file_menu.entryconfigure("Export results…", state=analysis_state)
         file_menu.entryconfigure("Export complete report…", state=analysis_state)
-        export_button.configure(state=analysis_state)
         view = result_holder.get("embedded_analysis")
         plot_ready = analysis_state == "normal" and workspace_tabs.select() == str(results_area) and (
             result_tabs.select() == str(plotbox) or (view is not None and view.can_save_plot())
         )
-        for label in ("Save plot…", "Print plot…"):
-            file_menu.entryconfigure(label, state="normal" if plot_ready else "disabled")
+        for label in ("Save plot", "Print plot", "Plot settings"):
+            plots_menu.entryconfigure(label, state="normal" if plot_ready else "disabled")
         results_visible = workspace_tabs.select() == str(results_area)
-        analysis_menu.entryconfigure("Apply reference EQD2", state=(
-            "normal" if view is not None and results_visible and view.is_dispersion() else "disabled"
-        ))
         analysis_menu.entryconfigure("Run robustness analysis", state=(
             "normal" if view is not None and results_visible and view.is_robustness() else "disabled"
         ))
-        sync_plot_view_options(view_menu, view.display_options if view else None,
-                               view.selected_plot() if view and results_visible else None)
+        if analysis_state == "disabled" and workspace_tabs.select() in (
+                str(results_area), str(simulation_area)):
+            workspace_tabs.select(prescription_list)
+        for page, label in ((results_area, "Results"), (simulation_area, P_VALUE_TAB)):
+            workspace_tabs.tab(page, state=analysis_state)
+            view_menu.entryconfigure(label, state=analysis_state)
+        for label in ("Optimization profile", *RESULT_ANALYSIS_TABS):
+            view_menu.entryconfigure(label, state=analysis_state)
         set_state = "normal" if focused.get() in tab_views else "disabled"
         for label in ("Save α/β", "Select all prescriptions", "Clear all prescriptions"):
             set_menu.entryconfigure(label, state=set_state)
+
+    def update_summary():
+        result = result_holder["result"]
+        values = {}
+        if result is None:
+            summary_name.set(dataset_cache.get(focused.get(), {}).get("name", "Awaiting optimization"))
+            summary_state.set("Run optimization to view calibration")
+        else:
+            dataset = result["sets"][0]
+            detail = dataset["analysis"]
+            rd = detail["models"]["RD"]
+            summary_name.set(dataset["name"])
+            summary_state.set(f"{rd['N']} prescriptions" +
+                              (" · Boundary minimum" if detail["boundary"] else ""))
+            values = {
+                "ab": f"{detail['alpha_beta']:g}", "dq": f"{detail['D_q']:.6g}",
+                "r": _analysis_value(detail["r"], 4), "s": _analysis_value(detail["s"], 4),
+                "mean": f"{rd['mean']:.3f}", "sd": f"{rd['SD']:.3f}",
+                "rsd": f"{rd['RSD']:.3f}", "eta": _analysis_value(rd["eta"], 3),
+                "range": f"{rd['minimum']:.2f}–{rd['maximum']:.2f}",
+            }
+            if detail.get("simulation"):
+                values["p"] = _prescription_p_text(detail["simulation"])
+        for key, value in summary_values.items():
+            value.set(values.get(key, ""))
 
     def invalidate_result(*_args):
         clear_analysis_tabs()
         for label in RESULT_ANALYSIS_TABS:
             page = ttk.Frame(result_tabs)
             result_tabs.add(page, text=label, state="disabled")
+        _restore_tab_order(result_tabs, tab_orders.get("results", ()))
         result_tabs.select(plotbox)
         existing = result_holder.get("analysis_window")
         if existing is not None and existing.winfo_exists():
@@ -6480,8 +6521,7 @@ def launch_gui(db_path=None):
         result_holder["result"] = None
         if hasattr(simulation_area, "invalidate_simulation"):
             simulation_area.invalidate_simulation()
-        for item in results_table.get_children():
-            results_table.delete(item)
+        update_summary()
         status.set("Inputs changed. Run optimization to update the plot and results.")
         draw_blank_plot()
         canvas.draw_idle()
@@ -7082,74 +7122,34 @@ def launch_gui(db_path=None):
                 return result
 
             res = run_with_progress(root, "Minimizing and evaluating prescriptions", calculate)
-            results_table.heading(
-                "bounds",
-                text=f"{res['bound_pct']:g}% {'range' if method == 'range' else 'SD'} bounds (Gy)",
-            )
             existing = result_holder.get("analysis_window")
             if existing is not None and existing.winfo_exists():
                 existing.destroy()
             result_holder["analysis_window"] = None
             result_holder["result"] = res
+            simulation_area.invalidate_simulation()
             clear_analysis_tabs()
             result_holder["embedded_analysis"] = open_analysis_window(
                 root, res, container=analysis_controls, tabs=result_tabs, simulation_container=simulation_area,
                 settings_path=plot_settings_path,
                 simulation_bound_overrides=selections.simulation_bound_overrides,
-                simulation_bounds_changed=simulation_bounds_changed,
+                simulation_bounds_changed=simulation_bounds_changed, reorder=reorder,
+                on_plot_change=redraw_profile,
             )
+            _restore_tab_order(result_tabs, tab_orders.get("results", ()))
             result_tabs.select(plotbox)
-            for item in results_table.get_children():
-                results_table.delete(item)
-            results_table.configure(height=min(3, len(res["sets"])))
-            boundary_count = 0
-            for dataset in res["sets"]:
-                r = dataset["result"]
-                i = r["idx"]
-                boundary = i == 0 or i == len(r["q"]) - 1
-                boundary_count += int(boundary)
-                objective = {"range": r["spread"], "sse": r["sse"]}[method][i]
-                lo, hi = r["profile_bounds"]
-                bounds_text = (
-                    f"{lo:.3f}–{hi:.3f}" if lo is not None and hi is not None else "Outside search"
-                )
-                detail = dataset["analysis"]
-                profile = dict(profile_summary(detail))
-                results_table.insert(
-                    "",
-                    "end",
-                    values=(
-                        dataset["name"],
-                        len(r["schedules"]),
-                        f"{r['signed_ab']:g}",
-                        f"{r['q'][i]:.5g}",
-                        f"{objective:.3f}",
-                        f"{r['mean'][i]:.3f}",
-                        f"{r['sample_sd'][i]:.3f}",
-                        f"{r['rsd'][i]:.3f}",
-                        f"{r['eta'][i]:.3f}" if np.isfinite(r["eta"][i]) else "N/A",
-                        f"{r['spread'][i]:.3f}",
-                        bounds_text,
-                        "BOUNDARY" if boundary else "Interior",
-                        _report_number(profile["Calibration span (Gy)"], 3),
-                        *(_report_number(v, 3, signed=True) for k, v in profile.items() if "gradient" in k),
-                        _report_number(detail["r"], 4), _report_number(detail["s"], 4),
-                        _report_number(detail["models"]["RD"]["minimum"]),
-                        _report_number(detail["models"]["RD"]["maximum"]),
-                    ),
-                )
+            update_summary()
+            boundary = res["sets"][0]["analysis"]["boundary"]
             status.set(
                 f"{selected['name']} · {len(selected['prescriptions'])} prescriptions · "
                 f"{solver_name.get()} · {axis_name.get()} · {OBJECTIVES[method]} · {res['bound_pct']:g}% profile bounds. "
                 + (
                     "Boundary minimum. Check bounds."
-                    if boundary_count
+                    if boundary
                     else "Interior minimum."
                 )
             )
-            ax.set_axis_on()
-            draw_range_plot(ax, res)
-            canvas.draw()
+            redraw_profile()
             sync_action_states()
             workspace_tabs.select(results_area)
         except CalculationCancelled:
@@ -7171,25 +7171,24 @@ def launch_gui(db_path=None):
         result_holder["analysis_window"] = open_analysis_window(
             root, result_holder["result"], settings_path=plot_settings_path,
             simulation_bound_overrides=selections.simulation_bound_overrides,
-            simulation_bounds_changed=simulation_bounds_changed,
+            simulation_bounds_changed=simulation_bounds_changed, reorder=reorder,
+            on_simulation_result=update_summary, on_plot_change=refresh_workspace_plots,
         )
 
-    analysis_button = ttk.Button(result_toolbar, text="Analysis…", command=open_analysis)
-    analysis_button.pack(side="right", padx=(8, 0))
-    run_button = ttk.Button(bar, text="Run optimization", style="Accent.TButton", command=run)
-    run_button.pack(side="right")
+    run_button = ttk.Button(optimization_pane, text="Optimize", style="Accent.TButton", command=run)
+    run_button.pack(side="bottom", fill="x", before=settings, padx=6, pady=(6, 0))
     menubar = tk.Menu(root)
     root.configure(menu=menubar)
     file_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="File", menu=file_menu)
-    add_plot_edit_menu(root, menubar, plot_settings_path)
 
     def output_current_plot(printing=False):
         result = result_holder["result"]
         if result is None or workspace_tabs.select() != str(results_area):
             return
         if result_tabs.select() == str(plotbox):
-            plot_output_dialog(root, "profile", result, {}, plot_settings_path, printing)
+            style = _workspace_plot_style("profile", result, plot_settings_path)
+            _output_workspace_plot(root, "profile", result, style, printing)
         else:
             view = result_holder.get("embedded_analysis")
             if view is not None:
@@ -7211,14 +7210,25 @@ def launch_gui(db_path=None):
         if view is not None:
             view.export_report()
 
-    file_menu.add_command(label="Save plot…", accelerator="Ctrl+S", command=save_current_plot)
-    file_menu.add_command(label="Print plot…", accelerator="Ctrl+P", command=print_current_plot)
+    def configure_current_plot():
+        if workspace_tabs.select() != str(results_area):
+            return
+        if result_tabs.select() == str(plotbox):
+            configure_profile()
+        else:
+            view = result_holder.get("embedded_analysis")
+            if view is not None:
+                view.configure_plot()
+
+    plots_menu = tk.Menu(menubar, tearoff=False)
+    menubar.add_cascade(label="Plots", menu=plots_menu)
+    plots_menu.add_command(label="Save plot", accelerator="Ctrl+S", command=save_current_plot)
+    plots_menu.add_command(label="Print plot", accelerator="Ctrl+P", command=print_current_plot)
+    plots_menu.add_command(label="Plot settings", command=configure_current_plot)
     file_menu.add_command(label="Export results…", command=export_results)
     file_menu.add_command(label="Export complete report…", command=export_report)
     file_menu.add_separator()
     file_menu.add_command(label="Exit", command=root.destroy)
-    export_button = ttk.Button(result_toolbar, text="Export results…", command=export_results)
-    export_button.pack(side="right", padx=(8, 0))
     set_menu = tk.Menu(menubar, tearoff=False)
     menubar.add_cascade(label="Prescriptions", menu=set_menu)
     set_menu.add_command(label="New prescription set", accelerator="Ctrl+N", command=edit_dialog)
@@ -7241,8 +7251,6 @@ def launch_gui(db_path=None):
     menubar.add_cascade(label="Analysis", menu=analysis_menu)
     analysis_menu.add_command(label="Run optimization", accelerator="Ctrl+R", command=run)
     analysis_menu.add_command(label="Analysis…", command=open_analysis)
-    analysis_menu.add_command(label="Apply reference EQD2",
-                              command=lambda: visible_analysis_command("apply_reference"))
     analysis_menu.add_command(label="Run robustness analysis",
                               command=lambda: visible_analysis_command("run_robustness"))
     view_menu = tk.Menu(menubar, tearoff=False)
@@ -7261,7 +7269,9 @@ def launch_gui(db_path=None):
 
     for label in ("Optimization profile", *RESULT_ANALYSIS_TABS):
         view_menu.add_command(label=label, command=lambda label=label: select_result_tab(label))
-    add_plot_view_options(view_menu)
+    view_menu.add_separator()
+    view_menu.add_command(label="Show or hide setup", command=toggle_setup)
+    view_menu.add_command(label="Show or hide calibration summary", command=toggle_summary)
     help_menu = add_manual_menu(root, menubar)
     help_menu.add_command(label="About RD Dq Optimizer", command=lambda: messagebox.showinfo(
         "RD Dq Optimizer", "RD Dq Optimizer\nResilience–Depletion EQD2 and BED calculations.", parent=root
@@ -7277,10 +7287,12 @@ def launch_gui(db_path=None):
     def initialize_sidebar(_event=None):
         nonlocal sidebar_initialized
         if not sidebar_initialized and sidebar.winfo_height() > 100:
-            sidebar.sashpos(0, int(sidebar.winfo_height() * 0.50))
+            sidebar.sashpos(0, int(sidebar.winfo_height() * 0.37))
             sidebar_initialized = True
 
-    sidebar.bind("<Map>", lambda event: root.after_idle(initialize_sidebar), add="+")
+    sidebar.bind("<Map>", lambda _event: root.after_idle(initialize_sidebar), add="+")
+    for sequence in ("<B1-Motion>", "<Configure>"):
+        sidebar.bind(sequence, lambda _event: root.after_idle(constrain_sidebar), add="+")
     if sidebar.winfo_ismapped():
         root.after_idle(initialize_sidebar)
     methods.bind("<<ComboboxSelected>>", method_changed)
@@ -7307,7 +7319,7 @@ def launch_gui(db_path=None):
 
     selections.simulation_bound_overrides[focused.get()] = DEFAULT_SIMULATION_BOUNDS.copy()
     _simulation_panel(simulation_area, simulation_selection, simulation_search, simulation_analysis,
-                      selections.simulation_bound_overrides, simulation_bounds_changed)
+                      selections.simulation_bound_overrides, simulation_bounds_changed, update_summary)
     root.mainloop()
 
 

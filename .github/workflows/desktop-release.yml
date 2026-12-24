@@ -6,21 +6,14 @@ on:
 permissions:
   contents: read
 
+env:
+  ASSET: RD_EQD2_Optimizer-Windows-x86_64.exe
+
 jobs:
   build:
-    name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
+    name: Build Windows x64
+    runs-on: windows-2025
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: windows-2025, platform: Windows-x86_64, extension: exe}
-          - {runner: macos-15, platform: macOS-arm64, extension: zip}
-          - {runner: macos-15-intel, platform: macOS-x86_64, extension: zip}
-          - {runner: ubuntu-22.04, platform: Linux-x86_64, extension: tar.gz}
-    env:
-      ASSET: RD_EQD2_Optimizer-${{ matrix.platform }}.${{ matrix.extension }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -33,46 +26,24 @@ jobs:
             requirements.txt
             requirements-build.txt
 
-      - name: Install the Linux GUI test dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tk xvfb xauth
-
-      - name: Build and test the Linux package
-        if: runner.os == 'Linux'
-        run: xvfb-run -a python tools/build.py Build Release
-
-      - name: Build and test the native app
-        if: runner.os != 'Linux'
+      - name: Build and test the Windows app
         run: python tools/build.py Build Release
 
-      - name: Stage the download
+      - name: Stage the Windows executable
         shell: bash
         run: |
           mkdir -p release
-          case "$RUNNER_OS" in
-            Windows)
-              cp dist/Release/RD_EQD2_Optimizer.exe "release/$ASSET"
-              ;;
-            macOS)
-              ditto -c -k --sequesterRsrc --keepParent \
-                dist/Release/RD_EQD2_Optimizer.app "release/$ASSET"
-              ;;
-            Linux)
-              tar -czf "release/$ASSET" -C dist/Release RD_EQD2_Optimizer
-              ;;
-          esac
+          cp dist/Release/RD_EQD2_Optimizer.exe "release/$ASSET"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: desktop-${{ matrix.platform }}
+          name: desktop-windows-x86_64
           path: release/${{ env.ASSET }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   publish:
-    name: Publish GitHub release
+    name: Publish Windows x64 release
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
@@ -84,8 +55,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          pattern: desktop-*
-          merge-multiple: true
+          name: desktop-windows-x86_64
           path: release
       - name: Create the release with verified downloads
         env:
@@ -97,20 +67,14 @@ jobs:
             exit 0
           fi
           cd release
-          assets=(
-            RD_EQD2_Optimizer-Windows-x86_64.exe
-            RD_EQD2_Optimizer-macOS-arm64.zip
-            RD_EQD2_Optimizer-macOS-x86_64.zip
-            RD_EQD2_Optimizer-Linux-x86_64.tar.gz
-          )
-          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          sha256sum "$ASSET" > SHA256SUMS.txt
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --draft \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "RD EQD2 Optimizer $tag" \
-              --notes "Desktop packages for version $version. See the repository README for usage and export options."
+              --notes "Portable Windows x64 executable for version $version. See the repository README for usage and export options."
           fi
-          for asset in "${assets[@]}" SHA256SUMS.txt; do
+          for asset in "$ASSET" SHA256SUMS.txt; do
             for attempt in 1 2 3; do
               if gh release upload "$tag" "$asset" --clobber --repo "$GITHUB_REPOSITORY"; then
                 break
