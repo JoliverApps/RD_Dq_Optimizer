@@ -6148,8 +6148,11 @@ def launch_gui(db_path=None):
     left_header = ttk.Frame(workspace)
     left_header.grid(row=0, column=0, sticky="ew")
     left_header.columnconfigure(0, weight=1)
-    sidebar = ttk.Panedwindow(workspace, orient="vertical", width=300)
-    sidebar.grid(row=1, column=0, sticky="nsew")
+    setup = ttk.Frame(workspace, width=296)
+    setup.grid(row=1, column=0, sticky="nsew")
+    setup.pack_propagate(False)
+    sidebar = ttk.Panedwindow(setup, orient="vertical")
+    sidebar.pack(fill="both", expand=True)
 
     # The lower pane scrolls its settings independently of the Optimize button.
     optimization_pane = ttk.Frame(sidebar)
@@ -6161,8 +6164,9 @@ def launch_gui(db_path=None):
     right_header = ttk.Frame(workspace)
     right_header.grid(row=0, column=2, sticky="ew")
     right_header.columnconfigure(0, weight=1)
-    summary = ttk.Frame(workspace, padding=(12, 8))
+    summary = ttk.Frame(workspace, padding=(10, 8), width=242)
     summary.grid(row=1, column=2, sticky="nsew")
+    summary.grid_propagate(False)
     summary.columnconfigure(1, weight=1)
     left_title = ttk.Label(left_header, text="Setup", style="Subtitle.TLabel", padding=(4, 4))
     right_title = ttk.Label(right_header, text="Calibration summary", style="Subtitle.TLabel",
@@ -6182,14 +6186,14 @@ def launch_gui(db_path=None):
 
     def toggle_setup():
         nonlocal sidebar_sash
-        if sidebar.winfo_manager():
+        if setup.winfo_manager():
             sidebar_sash = sidebar.sashpos(0)
-            sidebar.grid_remove()
+            setup.grid_remove()
             left_title.grid_remove()
             setup_toggle.configure(text="»")
         else:
             left_title.grid()
-            sidebar.grid()
+            setup.grid()
             setup_toggle.configure(text="«")
 
             def restore_sash():

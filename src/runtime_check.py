@@ -1682,8 +1682,8 @@ def check_gui(app, db_path, result):
                 optimize.invoke()
                 assert float(summary_value("α/β (Gy)")) == 2.2
                 assert float(summary_value("SD (Gy)")) > 0 and not summary_value("p")
-                assert any(f"{original_count - 1} prescriptions" in w.cget("text")
-                           for w in summary.winfo_children())
+                assert any(f"{original_count - 1} prescriptions" in root.getvar(w.cget("textvariable"))
+                           for w in summary.winfo_children() if w.cget("textvariable"))
                 assert summary_title.winfo_ismapped()
                 assert not any(isinstance(w, ttk.Label) and w.cget("text") == "Optimized set"
                                for w in children(root))
@@ -1878,7 +1878,7 @@ def check_gui(app, db_path, result):
                     root.geometry(geometry)
                     root.update_idletasks()
                     assert optimize.winfo_rootx() + optimize.winfo_width() <= root.winfo_rootx() + root.winfo_width()
-                    assert workspace_tabs.winfo_width() > 480
+                    assert workspace_tabs.winfo_width() > 480, (geometry, workspace_tabs.winfo_width())
                     assert result_tabs.winfo_height() > 80, (
                         geometry, result_tabs.winfo_height(),
                         result_tabs.master.winfo_height(),
@@ -1896,7 +1896,8 @@ def check_gui(app, db_path, result):
                 other_tree.event_generate("<Button-1>", x=x + width // 2, y=y + height // 2)
                 assert other_tree.set("0", "include") == "☐"
                 optimize.invoke()
-                assert any(w.cget("text") == other_name for w in summary.winfo_children())
+                assert any(root.getvar(w.cget("textvariable")) == other_name
+                           for w in summary.winfo_children() if w.cget("textvariable"))
                 with patch.object(
                     app.PrescriptionStore,
                     "get_set",
